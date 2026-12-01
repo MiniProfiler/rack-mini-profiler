@@ -130,7 +130,7 @@ module Rack
         end
 
         def as_json(options = nil)
-          super(options).slice(*attributes_to_serialize.map(&:to_s)).merge!(extra_json)
+          super(options).slice(*attributes_to_serialize.map(&:to_s)).merge!(extra_json.as_json)
         end
 
         def extra_json

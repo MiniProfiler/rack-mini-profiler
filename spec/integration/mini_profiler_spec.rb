@@ -278,18 +278,18 @@ describe Rack::MiniProfiler do
   end
 
   describe 'configuration' do
-    it "should remove caching headers by default" do
+    it "removes caching headers by default" do
       get '/cached-resource'
       expect(last_response.headers['X-MiniProfiler-Original-Cache-Control']).to eq('original-cache-control')
       expect(last_response.headers['Cache-Control']).to include('no-store')
     end
 
-    it "should not store the original cache header if not set" do
+    it "does not store the original cache header if not set" do
       get '/html'
       expect(last_response.headers).to_not have_key('X-MiniProfiler-Original-Cache-Control')
     end
 
-    it "should strip if-modified-since on the way in" do
+    it "strips if-modified-since on the way in" do
       old_time = 1409326086
       get '/cached-resource', {}, 'HTTP_IF_MODIFIED_SINCE' => old_time
       expect(last_response.status).to equal(200)
@@ -300,7 +300,7 @@ describe Rack::MiniProfiler do
         Rack::MiniProfiler.config.enable_hotwire_turbo_drive_support = true
       end
 
-      it 'should define data-turbo-permanent as true' do
+      it 'defines data-turbo-permanent as true' do
         get '/html'
         expect(last_response.body).to include('data-turbo-permanent="true"')
       end
@@ -311,13 +311,13 @@ describe Rack::MiniProfiler do
         Rack::MiniProfiler.config.disable_caching = false
       end
 
-      it "should strip if-modified-since on the way in" do
+      it "strips if-modified-since on the way in" do
         old_time = 1409326086
         get '/cached-resource', {}, 'HTTP_IF_MODIFIED_SINCE' => old_time
         expect(last_response.status).to equal(304)
       end
 
-      it "should leave cache-control unchanged" do
+      it "leaves cache-control unchanged" do
         get '/cached-resource'
         expect(last_response.headers['X-MiniProfiler-Original-Cache-Control']).to eq('original-cache-control')
         expect(last_response.headers['Cache-Control']).to eq('original-cache-control')
@@ -419,7 +419,7 @@ describe Rack::MiniProfiler do
   end
 
   describe 'POST followed by GET' do
-    it "should end up with 2 ids" do
+    it "ends up with 2 ids" do
       post '/post'
       get '/html'
 
@@ -433,12 +433,12 @@ describe Rack::MiniProfiler do
       Rack::MiniProfiler.config.authorization_mode = :allow_authorized
     end
 
-    it "should ban requests that are not explicitly allowed" do
+    it "bans requests that are not explicitly allowed" do
       get '/html'
       expect(last_response.headers['X-MiniProfiler-Ids']).to be_nil
     end
 
-    it "should allow requests that are explicitly allowed" do
+    it "allows requests that are explicitly allowed" do
       get '/explicitly-allowed'
       # second time will ensure cookie is set
       # first time around there is no cookie, so no profiling
@@ -460,19 +460,19 @@ describe Rack::MiniProfiler do
   end
 
   describe 'gc profiler' do
-    it "should return a report" do
+    it "returns a report" do
       get '/html?pp=profile-gc'
       expect(last_response[Rack::CONTENT_TYPE]).to include('text/plain')
     end
 
-    it "should return a report when an HTTP header is used" do
+    it "returns a report when an HTTP header is used" do
       get '/html', nil, { 'HTTP_X_RACK_MINI_PROFILER' => 'profile-gc' }
       expect(last_response[Rack::CONTENT_TYPE]).to include('text/plain')
     end
   end
 
   describe 'error handling when storage_instance fails to save' do
-    it "should recover gracefully" do
+    it "recovers gracefully" do
       Rack::MiniProfiler.config.pre_authorize_cb = lambda { |env| true }
       allow_any_instance_of(Rack::MiniProfiler::MemoryStore).to receive(:save) { raise "This error" }
       expect(Rack::MiniProfiler.config.storage_failure).to receive(:call)

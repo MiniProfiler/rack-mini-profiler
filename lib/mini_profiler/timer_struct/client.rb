@@ -55,7 +55,7 @@ module Rack
               if translated[name][:start]
                 translated[name][:finish] = val["d"]
               else
-                translated[name][:start]  = val["d"]
+                translated[name][:start] = val["d"]
               end
             end
           end
