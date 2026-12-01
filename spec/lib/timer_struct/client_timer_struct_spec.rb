@@ -41,7 +41,7 @@ describe Rack::MiniProfiler::TimerStruct::Client do
     end
 
     describe 'instrument' do
-      it "works" do
+      it "wraps the block with probe scripts" do
         expected = "<script>mPt.probe('a')</script>b<script>mPt.probe('a')</script>b"
         expect(described.instrument('a', 'b')).to eq(expected)
       end
