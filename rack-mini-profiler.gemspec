@@ -20,7 +20,7 @@ Gem::Specification.new do |s|
     "README.md",
     "CHANGELOG.md"
   ]
-  s.add_runtime_dependency 'rack', '>= 1.2.0'
+  s.add_runtime_dependency 'rack', '>= 2.1.0'
   s.required_ruby_version = '>= 3.2.0'
 
   s.metadata = {
