@@ -70,13 +70,13 @@ describe Rack::MiniProfiler do
       Rack::MiniProfiler.create_current
     end
 
-    it 'should not destroy a method' do
+    it 'does not destroy a method' do
       Rack::MiniProfiler.profile_method TestClass, :foo
       expect(TestClass.new.foo("a", "b") { "c" }).to eq(["a", "b", "c"])
       Rack::MiniProfiler.unprofile_method TestClass, :foo
     end
 
-    it 'should not destroy a singleton method' do
+    it 'does not destroy a singleton method' do
       Rack::MiniProfiler.profile_singleton_method TestClass, :bar
       expect(TestClass.bar("a", "b") { "c" }).to eq(["a", "b", "c"])
       Rack::MiniProfiler.unprofile_singleton_method TestClass, :bar
@@ -162,6 +162,7 @@ describe Rack::MiniProfiler do
     let(:current_id) { current.page_struct[:id] }
     let(:user_id) { "user1" }
     let(:storage) { profiler.instance_variable_get(:@storage) } # not perfect but ...
+
     before do
       current
     end

@@ -92,7 +92,7 @@ describe Rack::MiniProfiler::RedisStore do
     let(:expired_record_key) { 'xyz098' }
     let(:user) { 1234 }
 
-    it 'should only return ids for keys that are not expired' do
+    it 'onlies return ids for keys that are not expired' do
       # Simulate a record which will expire
       store.save(page_structs.first)
       store.set_unviewed(user, page_structs.first[:id])
@@ -113,7 +113,7 @@ describe Rack::MiniProfiler::RedisStore do
   end
 
   describe 'allowed_tokens' do
-    it 'should return tokens' do
+    it 'returns tokens' do
       store.flush_tokens
 
       tokens = store.allowed_tokens

@@ -105,7 +105,8 @@ describe Rack::MiniProfiler::TimerStruct::Request do
       @page = new_page
       @request.add_custom("a", 77, @page)
     end
-    it "will be added to custom timings" do
+
+    it "is added to custom timings" do
       expect(@request.custom_timings.size).to eq(1)
       expect(@request.custom_timings.first[0]).to eq('a')
     end

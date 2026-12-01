@@ -68,7 +68,7 @@ describe Rack::MiniProfiler::MemoryStore do
       @store = Rack::MiniProfiler::MemoryStore.new
     end
 
-    it 'should return tokens' do
+    it 'returns tokens' do
 
       tokens = @store.allowed_tokens
       expect(tokens.length).to eq(1)

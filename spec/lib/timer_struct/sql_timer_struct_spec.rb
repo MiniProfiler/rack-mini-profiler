@@ -61,13 +61,13 @@ describe Rack::MiniProfiler::TimerStruct::Sql do
       expect(sql[:stack_trace_snippet]).not_to match(/rspec/)
     end
 
-    it "should omit the backtrace if the query takes less than the threshold time" do
+    it "omits the backtrace if the query takes less than the threshold time" do
       Rack::MiniProfiler.config.backtrace_threshold_ms = 100
       sql = Rack::MiniProfiler::TimerStruct::Sql.new("SELECT * FROM users", 50, @page, nil)
       expect(sql[:stack_trace_snippet]).to be nil
     end
 
-    it "should not omit the backtrace if the query takes more than the threshold time" do
+    it "does not omit the backtrace if the query takes more than the threshold time" do
       Rack::MiniProfiler.config.backtrace_threshold_ms = 100
       sql = Rack::MiniProfiler::TimerStruct::Sql.new("SELECT * FROM users", 200, @page, nil)
       expect(sql[:stack_trace_snippet]).not_to be nil
@@ -76,6 +76,7 @@ describe Rack::MiniProfiler::TimerStruct::Sql do
 
   describe "#params" do
     let(:sample_params) { [["name", "admin"], ["value", "string with more than 20"], ["limit", 1]] }
+
     #def initialize(query, duration_ms, page, parent, params = nil, skip_backtrace = false, full_backtrace = false)
     it "skips parameters by default" do
       Rack::MiniProfiler.config.max_sql_param_length = 0

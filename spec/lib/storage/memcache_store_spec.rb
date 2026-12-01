@@ -55,7 +55,7 @@ describe Rack::MiniProfiler::MemcacheStore do
       @store = Rack::MiniProfiler::MemcacheStore.new
     end
 
-    it 'should return tokens' do
+    it 'returns tokens' do
 
       @store.flush_tokens
 
