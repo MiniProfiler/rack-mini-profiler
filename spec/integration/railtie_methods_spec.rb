@@ -98,7 +98,7 @@ describe Rack::MiniProfilerRailsMethods do
       # A and F are siblings
     end
 
-    it 'should be able to nest the nodes correctly' do
+    it 'is able to nest the nodes correctly' do
       @nodes.each do |key, node|
         expect(key.to_s).to eq(node.name)
       end
@@ -113,7 +113,7 @@ describe Rack::MiniProfilerRailsMethods do
       end
     end
 
-    it 'should correct the duration_milliseconds and duration_without_children_milliseconds attributes for the nodes' do
+    it 'corrects the duration_milliseconds and duration_without_children_milliseconds attributes for the nodes' do
       dm = :duration_milliseconds
       dwcm = :duration_without_children_milliseconds
 
@@ -136,7 +136,7 @@ describe Rack::MiniProfilerRailsMethods do
       expect(@nodes[:F][dwcm].round).to eq(10)
     end
 
-    it 'should move sql timings to the correct nodes' do
+    it 'moves sql timings to the correct nodes' do
       %i{A B E F}.each do |name|
         sql_timings = @nodes[name].sql_timings
         expect(sql_timings.size).to eq(1)
@@ -145,7 +145,7 @@ describe Rack::MiniProfilerRailsMethods do
       expect(@current_timer.sql_timings).to eq([])
     end
 
-    it 'should move custom timings to the correct nodes' do
+    it 'moves custom timings to the correct nodes' do
       ct = :custom_timings
       cts = :custom_timing_stats
 

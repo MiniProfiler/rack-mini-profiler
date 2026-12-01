@@ -26,7 +26,7 @@ describe Rack::MiniProfiler::TimerStruct::Base do
       expect(@json).not_to be_nil
     end
 
-    it 'should not add a second (nil) argument if no arguments were passed' do
+    it 'does not add a second (nil) argument if no arguments were passed' do
       expect(::JSON).to receive(:generate).once.with(@timer.attributes, max_nesting: 100).and_return(nil)
       @timer.to_json
     end

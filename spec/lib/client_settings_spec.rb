@@ -27,13 +27,13 @@ describe Rack::MiniProfiler::ClientSettings do
       expect(@settings.backtrace_full?).to be(true)
     end
 
-    it 'should not write cookie changes if no change' do
+    it 'does not write cookie changes if no change' do
       hash = {}
       @settings.write!(hash)
       expect(hash).to eq({})
     end
 
-    it 'should correctly write cookie changes if changed' do
+    it 'correctlies write cookie changes if changed' do
       @settings.disable_profiling = false
       hash = {}
       @settings.write!(hash)
@@ -47,7 +47,7 @@ describe Rack::MiniProfiler::ClientSettings do
       expect(hash[Rack::SET_COOKIE]).to include("path=/;")
     end
 
-    it 'should correctly set cookie with correct path' do
+    it 'correctlies set cookie with correct path' do
       Rack::MiniProfiler.config.cookie_path = '/test'
       @settings.disable_profiling = false
       hash = {}
@@ -84,7 +84,7 @@ describe Rack::MiniProfiler::ClientSettings do
     end
   end
 
-  it "should not have settings by default" do
+  it "does not have settings by default" do
     expect(Rack::MiniProfiler::ClientSettings.new({}, Rack::MiniProfiler::MemoryStore.new, Process.clock_gettime(Process::CLOCK_MONOTONIC))
       .has_valid_cookie?).to eq(false)
   end

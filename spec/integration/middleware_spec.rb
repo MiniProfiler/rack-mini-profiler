@@ -65,7 +65,7 @@ describe Rack::MiniProfiler do
   end
 
   shared_examples 'should not affect a skipped requests' do
-    it 'should not affect a skipped requests' do
+    it 'does not affect a skipped requests' do
       do_get(pp: 'skip')
       expect(last_response.headers).to include('Content-Encoding')
       expect(last_response.headers['Content-Encoding']).to eq('gzip')
@@ -106,14 +106,14 @@ describe Rack::MiniProfiler do
     before(:each) { Rack::MiniProfiler.config.enable_advanced_debugging_tools = true }
 
     describe 'with analyze-memory query' do
-      it 'should return ObjectSpace statistics' do
+      it 'returns ObjectSpace statistics' do
         do_get(pp: 'analyze-memory')
         expect(last_response.body).to include('Largest strings:')
       end
     end
 
     describe 'with profile-memory query' do
-      it 'should return memory_profiler error message' do
+      it 'returns memory_profiler error message' do
         do_get(pp: 'profile-memory')
 
         expect(last_response.body).to eq(
@@ -126,7 +126,7 @@ describe Rack::MiniProfiler do
     end
 
     describe 'with flamegraph query' do
-      it 'should return stackprof error message' do
+      it 'returns stackprof error message' do
         do_get(pp: 'flamegraph')
         expect(last_response.body).to eq(
           'Please install the stackprof gem and require it: add gem \'stackprof\' to your Gemfile'
@@ -138,7 +138,7 @@ describe Rack::MiniProfiler do
     end
 
     describe 'with async-flamegraph query' do
-      it 'should return stackprof error message' do
+      it 'returns stackprof error message' do
         do_get(pp: 'async-flamegraph')
         expect(last_response.body).to eq(
           'Please install the stackprof gem and require it: add gem \'stackprof\' to your Gemfile'
@@ -162,7 +162,7 @@ describe Rack::MiniProfiler do
     describe 'with suppress_encoding true' do
       before { Rack::MiniProfiler.config.suppress_encoding = true }
 
-      it 'should inject script and *not* compress' do
+      it 'injects script and *not* compress' do
         do_get
         expect(last_response.body).to include('/mini-profiler-resources/includes.js')
         expect(last_response.headers).not_to include('Content-Encoding')
@@ -174,7 +174,7 @@ describe Rack::MiniProfiler do
     describe 'with suppress_encoding false' do
       before { Rack::MiniProfiler.config.suppress_encoding = false }
 
-      it 'should *not* inject script but should compress' do
+      it '*not*s inject script but should compress' do
         do_get
         expect(decompressed_response).not_to include('/mini-profiler-resources/includes.js')
         expect(last_response.headers['Content-Encoding']).to eq('gzip')
@@ -198,7 +198,7 @@ describe Rack::MiniProfiler do
     describe 'with suppress_encoding true' do
       before { Rack::MiniProfiler.config.suppress_encoding = true }
 
-      it 'should inject script and compress' do
+      it 'injects script and compress' do
         do_get
         expect(decompressed_response).to include('/mini-profiler-resources/includes.js')
         expect(last_response.headers['Content-Encoding']).to eq('gzip')
@@ -210,7 +210,7 @@ describe Rack::MiniProfiler do
     describe 'with suppress_encoding false' do
       before { Rack::MiniProfiler.config.suppress_encoding = false }
 
-      it 'should inject script and compress' do
+      it 'injects script and compress' do
         do_get
         expect(decompressed_response).to include('/mini-profiler-resources/includes.js')
         expect(last_response.headers['Content-Encoding']).to eq('gzip')
