@@ -12,7 +12,7 @@ describe Rack::MiniProfiler::FileStore do
 
     describe 'allowed_tokens' do
 
-      it 'should return tokens' do
+      it 'returns tokens' do
         @store.flush_tokens
 
         tokens = @store.allowed_tokens
