@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 5.0.1 - 2026-12-09
+
+- [FIX] Label profiled singleton methods as `Class.method` instead of `#<Class:...> method`. [#675](https://github.com/MiniProfiler/rack-mini-profiler/pull/675)
+- [FIX] Skip render subscribers when the request is not being measured. [#670](https://github.com/MiniProfiler/rack-mini-profiler/pull/670)
+- [FIX] Restore the outer profiler context after a nested request on the same thread. [#667](https://github.com/MiniProfiler/rack-mini-profiler/pull/667)
+- [FIX] Replace deprecated `Rack::File` with `Rack::Files` (requires `rack >= 2.1.0`). [#668](https://github.com/MiniProfiler/rack-mini-profiler/pull/668)
+- [FIX] Fix duplicate JSON keys in `Page#as_json` under `json` 3.2. [#673](https://github.com/MiniProfiler/rack-mini-profiler/pull/673)
+
 ## 5.0.0 - 2026-08-21
 
 - [BREAKING CHANGE] Require Ruby 3.2.0 or later. [#658](https://github.com/MiniProfiler/rack-mini-profiler/pull/658)
