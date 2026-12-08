@@ -82,6 +82,59 @@ describe Rack::MiniProfiler do
       Rack::MiniProfiler.unprofile_singleton_method TestClass, :bar
     end
 
+    it 'labels a profiled method with its class name and method name' do
+      Rack::MiniProfiler.profile_method TestClass, :foo
+      TestClass.new.foo("a", "b") { "c" }
+      expect(Rack::MiniProfiler.current.current_timer[:children].last.name).to eq("TestClass foo")
+    ensure
+      Rack::MiniProfiler.unprofile_method TestClass, :foo
+    end
+
+    it 'labels a profiled singleton method as Class.method' do
+      Rack::MiniProfiler.profile_singleton_method TestClass, :bar
+      TestClass.bar("a", "b") { "c" }
+      expect(Rack::MiniProfiler.current.current_timer[:children].last.name).to eq("TestClass.bar")
+    ensure
+      Rack::MiniProfiler.unprofile_singleton_method TestClass, :bar
+    end
+
+    it 'keeps the default label of a singleton method on an anonymous module' do
+      anonymous = Module.new do
+        def self.baz
+          :baz
+        end
+      end
+      Rack::MiniProfiler.profile_singleton_method anonymous, :baz
+      anonymous.baz
+      expect(Rack::MiniProfiler.current.current_timer[:children].last.name).to eq("#{anonymous.singleton_class} baz")
+    end
+
+    it 'labels a singleton method with the real name of a class that defines its own name method' do
+      klass = Class.new do
+        def self.name(value)
+          value
+        end
+
+        def self.qux
+          :qux
+        end
+      end
+      stub_const("NamedByDsl", klass)
+      Rack::MiniProfiler.profile_singleton_method klass, :qux
+      klass.qux
+      expect(Rack::MiniProfiler.current.current_timer[:children].last.name).to eq("NamedByDsl.qux")
+    end
+
+    it 'keeps the default label of a singleton method on a plain object' do
+      object = Object.new
+      def object.quux
+        :quux
+      end
+      Rack::MiniProfiler.profile_singleton_method object, :quux
+      object.quux
+      expect(Rack::MiniProfiler.current.current_timer[:children].last.name).to eq("#{object.singleton_class} quux")
+    end
+
     it 'optional positional args and keyword args should not conflict' do
       block_args = nil
       Rack::MiniProfiler.profile_method(TestClass, :kwargs_test) do |a, b, c = 1, d: 4|

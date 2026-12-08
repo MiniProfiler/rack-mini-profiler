@@ -75,7 +75,7 @@ module Rack
       end
 
       def profile_method(klass, method, type = :profile, &blk)
-        default_name = type == :counter ? method.to_s : klass.to_s + " " + method.to_s
+        default_name = type == :counter ? method.to_s : default_method_label(klass, method)
         clean        = clean_method_name(method)
 
         with_profiling    = ("#{clean}_with_mini_profiler").intern
@@ -161,6 +161,18 @@ module Rack
 
       def clean_method_name(method)
         method.to_s.gsub(/[\?\!]/, "")
+      end
+
+      # "Foo.bar" for a singleton method of a named class or module, rather
+      # than "#<Class:Foo> bar", which also renders as "# bar" in the popup.
+      def default_method_label(klass, method)
+        if klass.singleton_class?
+          owner = klass.attached_object
+          # Module#name, as a class may define its own `name` (a DSL setter, a display name)
+          name = Module.instance_method(:name).bind_call(owner) if Module === owner
+          return "#{name}.#{method}" if name
+        end
+        klass.to_s + " " + method.to_s
       end
     end
   end
