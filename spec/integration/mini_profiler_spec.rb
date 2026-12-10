@@ -679,6 +679,47 @@ describe Rack::MiniProfiler do
       expect(last_response.body).not_to include("1342.314242")
     end
 
+    it 'escapes markup in the group_name param' do
+      base_url = Rack::MiniProfiler.config.base_url_path
+      qs = Rack::Utils.build_query({ group_name: "</div><img src=x onerror=alert(1)>" })
+      get "#{base_url}snapshots?#{qs}"
+      expect(last_response.status).to eq(200)
+      expect(last_response.body).not_to include("</div><img")
+      expect(last_response.body).to include('\u003c/div\u003e\u003cimg src=x onerror=alert(1)\u003e')
+    end
+
+    it 'escapes markup in a snapshot results page' do
+      base_url = Rack::MiniProfiler.config.base_url_path
+      get "#{base_url}snapshots"
+
+      store = Rack::MiniProfiler.config.storage_instance
+      struct = Rack::MiniProfiler::TimerStruct::Page.new({
+        'PATH_INFO' => '/</script><img src=x>',
+        'REQUEST_METHOD' => 'GET',
+        'SERVER_NAME' => '</script><img src=x onerror=alert(1)>'
+      })
+      group_name = "GET /some/path"
+      store.push_snapshot(struct, group_name, Rack::MiniProfiler.config)
+
+      get "#{base_url}results?#{Rack::Utils.build_query({ id: struct[:id], group: group_name })}"
+      expect(last_response.status).to eq(200)
+      expect(last_response.body).not_to include("</script><img")
+      expect(last_response.body).to include("<title>/&lt;/script&gt;&lt;img src=x&gt;")
+    end
+
+    it 'escapes markup in the flamegraph page' do
+      get '/html'
+      store = Rack::MiniProfiler.config.storage_instance
+      struct = Rack::MiniProfiler::TimerStruct::Page.new({ 'PATH_INFO' => '/x', 'REQUEST_METHOD' => 'GET' })
+      struct[:flamegraph] = { frames: { 1 => { name: '</script><img src=x>' } } }
+      store.save(struct)
+
+      get "/mini-profiler-resources/flamegraph?id=#{struct[:id]}"
+      expect(last_response.status).to eq(200)
+      expect(last_response.body).not_to include('</script><img')
+      expect(last_response.body).to include('\u003c/script\u003e\u003cimg src=x\u003e')
+    end
+
     it 'individual snapshot can be viewed' do
       base_url = Rack::MiniProfiler.config.base_url_path
       # initial request to initialize storage_instance

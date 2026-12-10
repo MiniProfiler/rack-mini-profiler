@@ -22,13 +22,17 @@ module Rack
           ""
       end
 
+      def html_safe_json(json)
+        json.gsub(/[<>&\u2028\u2029]/) { |c| format('\\u%04x', c.ord) }
+      end
+
       def generate_html(page_struct, env, result_json = page_struct.to_json)
         # double-assigning to suppress "assigned but unused variable" warnings
         path = path = "#{env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME']}#{@config.base_url_path}"
         version = version = MiniProfiler::ASSET_VERSION
-        json = json = result_json
+        json = json = html_safe_json(result_json)
         includes = includes = get_profile_script(env)
-        name = name = page_struct[:name]
+        name = name = ERB::Util.html_escape(page_struct[:name])
         duration = duration = page_struct.duration_ms.round(1).to_s
 
         share_template.result(binding)
@@ -129,7 +133,7 @@ module Rack
             </head>
             <body>
               <script type="text/javascript" nonce="#{csp_nonce}">
-                var graph = #{JSON.generate(graph)};
+                var graph = #{html_safe_json(JSON.generate(graph))};
                 var json = JSON.stringify(graph);
                 var blob = new Blob([json], { type: 'text/plain' });
                 var objUrl = encodeURIComponent(URL.createObjectURL(blob));

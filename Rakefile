@@ -71,17 +71,18 @@ task :write_vendor_js do
 
   @mini_racer_context ||= MiniRacer::Context.new
   @mini_racer_context.eval(dot_js)
-  templates_js = "MiniProfiler.templates = {};\n"
+  templates_js = "(function() {\nvar _encodeHTML;\nMiniProfiler.templates = {};\n"
 
   templates.each do |k, v|
     template = v.gsub('`', '\\`')
     compiled = @mini_racer_context.eval <<~JS
-      doT.compile(`#{template}`).toString()
+      doT.template(`#{template}`, Object.assign({}, doT.templateSettings, { doNotSkipEncoded: true })).toString()
     JS
     templates_js += <<~JS
       MiniProfiler.templates["#{k}"] = #{compiled}
     JS
   end
+  templates_js += "})();\n"
 
   pretty_print = File.read(File.expand_path("../lib/html/pretty-print.js", __FILE__))
   content = <<~JS

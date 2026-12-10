@@ -12,19 +12,19 @@
       {{?}}
       <span class="profiler-name">
         {{? it.name.length >= 30 }}
-          {{= it.name.substring(0,15) + "..." + it.name.slice(-15) }}
+          {{! it.name.substring(0,15) + "..." + it.name.slice(-15) }}
         {{??}}
-          {{= it.name}}
+          {{! it.name}}
         {{?}}
       </span>
     </div>
 
     <div class="profiler-popup">
       <div class="profiler-info">
-        <span class="profiler-name" title="{{= it.name}}"> 
-          {{= it.name }} <span class="profiler-overall-duration">({{= MiniProfiler.formatDuration(it.duration_milliseconds)}} ms)</span>
+        <span class="profiler-name" title="{{! it.name}}"> 
+          {{! it.name }} <span class="profiler-overall-duration">({{= MiniProfiler.formatDuration(it.duration_milliseconds)}} ms)</span>
         </span>
-        <span class="profiler-server-time">{{= it.machine_name}} on {{= MiniProfiler.renderDate(it.started_formatted)}}</span>
+        <span class="profiler-server-time">{{! it.machine_name}} on {{= MiniProfiler.renderDate(it.started_formatted)}}</span>
       </div>
       <div class="profiler-output">
         <table class="profiler-timings">
@@ -38,7 +38,7 @@
               <th colspan="2">query time (ms)</th>
             {{?}}
             {{~ it.custom_timing_names :value}}
-              <th colspan="2">{{= value.toLowerCase() }} (ms)</th>
+              <th colspan="2">{{! value.toLowerCase() }} (ms)</th>
             {{~}}
             </tr>
           </thead>
@@ -74,9 +74,9 @@
               href="{{= MiniProfiler.options.path }}snapshots">snapshots</a>
           </div>
           {{~ it.custom_timing_names :value}}
-            <div class="profiler-number profiler-percentage-in-sql" title="{{= it.custom_timing_stats[value].count }} {{= value.toLowerCase() }} invocations spent {{= MiniProfiler.formatDuration(it.custom_timing_stats[value].duration) }} ms of total request time">
+            <div class="profiler-number profiler-percentage-in-sql" title="{{= it.custom_timing_stats[value].count }} {{! value.toLowerCase() }} invocations spent {{= MiniProfiler.formatDuration(it.custom_timing_stats[value].duration) }} ms of total request time">
               {{= MiniProfiler.formatDuration(it.custom_timing_stats[value].duration / it.duration_milliseconds * 100) }}
-              <span class="profiler-unit">% in {{= value.toLowerCase() }}</span>
+              <span class="profiler-unit">% in {{! value.toLowerCase() }}</span>
             </div>
           {{~}}
         </div>
@@ -93,7 +93,7 @@
             <tbody>
               {{~ MiniProfiler.getClientTimings(it.client_timings) :value}}
                 <tr class="{{? value.isTrivial }}profiler-trivial{{?}}">
-                  <td class="profiler-label">{{= value.name }}</td>
+                  <td class="profiler-label">{{! value.name }}</td>
                   <td class="profiler-duration">
                     {{? value.duration >= 0}}
                       <span class="profiler-unit"></span>{{= MiniProfiler.formatDuration(value.duration) }}
@@ -118,8 +118,8 @@
             <tbody>
               {{~ Object.keys(it.custom_fields) :key }}
                 <tr>
-                  <td class="profiler-label">{{= key }}</td>
-                  <td class="profiler-label">{{= it.custom_fields[key] }}</td>
+                  <td class="profiler-label">{{! key }}</td>
+                  <td class="profiler-label">{{! String(it.custom_fields[key]) }}</td>
                 </tr>
               {{~}}
             </tbody>
@@ -157,12 +157,12 @@
 
 <script id="linksTemplate" type="text/x-dot-tmpl">
   <a href="{{= MiniProfiler.shareUrl(it.page.id) }}" class="profiler-share-profiler-results" target="_blank">share</a>
-  <a href="{{= MiniProfiler.moreUrl(it.page.name) }}" class="profiler-more-actions">more</a>
+  <a href="{{! MiniProfiler.moreUrl(it.page.name) }}" class="profiler-more-actions">more</a>
   {{? it.page.has_flamegraph}}
     <a href="{{= MiniProfiler.flamegraphUrl(it.page.id) }}" class="profiler-show-flamegraph" target="_blank">flamegraph</a>
   {{?}}
   {{? it.custom_link}}
-    <a href="{{= it.custom_link }}" class="profiler-custom-link" target="_blank">{{= it.custom_link_name }}</a>
+    <a href="{{! it.custom_link }}" class="profiler-custom-link" target="_blank">{{! it.custom_link_name }}</a>
   {{?}}
   {{? it.page.has_trivial_timings}}
     <a class="profiler-toggle-trivial" data-show-on-load="{{= it.page.has_all_trivial_timings }}" title="toggles any rows with &lt; {{= it.page.trivial_duration_threshold_milliseconds }} ms">
@@ -173,8 +173,8 @@
 
 <script id="timingTemplate" type="text/x-dot-tmpl">
   <tr class="{{? it.timing.is_trivial }}profiler-trivial{{?}}" data-timing-id="{{= it.timing.id }}">
-    <td class="profiler-label" title="{{? it.timing.name && it.timing.name.length > 45 }}{{= it.timing.name }}{{?}}">
-      <span class="profiler-indent">{{= MiniProfiler.renderIndent(it.timing.depth) }}</span> {{= it.timing.name.slice(0,45) }}{{? it.timing.name && it.timing.name.length > 45 }}...{{?}}
+    <td class="profiler-label" title="{{? it.timing.name && it.timing.name.length > 45 }}{{! it.timing.name }}{{?}}">
+      <span class="profiler-indent">{{= MiniProfiler.renderIndent(it.timing.depth) }}</span> {{! it.timing.name.slice(0,45) }}{{? it.timing.name && it.timing.name.length > 45 }}...{{?}}
     </td>
     <td class="profiler-duration" title="duration of this step without any children's durations">
       {{= MiniProfiler.formatDuration(it.timing.duration_without_children_milliseconds) }}
@@ -202,10 +202,10 @@
 
   {{~ it.page.custom_timing_names :value}}
     {{? it.timing.custom_timings && it.timing.custom_timings[value]}}
-      <td class="profiler-duration" title="aggregate number of all {{= value.toLowerCase() }} invocations in this step (excludes children)">
-        {{= it.timing.custom_timings[value].length }} {{= value.toLowerCase() }}
+      <td class="profiler-duration" title="aggregate number of all {{! value.toLowerCase() }} invocations in this step (excludes children)">
+        {{= it.timing.custom_timings[value].length }} {{! value.toLowerCase() }}
       </td>
-      <td class="profiler-duration" title="aggregate duration of all {{= value.toLowerCase() }} invocations in this step (excludes children)">
+      <td class="profiler-duration" title="aggregate duration of all {{! value.toLowerCase() }} invocations in this step (excludes children)">
         {{= MiniProfiler.formatDuration(it.timing.custom_timing_stats[value].duration) }}
       </td>
     {{??}}
@@ -225,7 +225,7 @@
 <script id="sqlTimingTemplate" type="text/x-dot-tmpl">
   <tr class="{{= it.s.row_class || '' }}" data-timing-id="{{= it.s.parent_timing_id }}">
     <td class="profiler-info">
-      <div>{{= it.s.parent_timing_name }}</div>
+      <div>{{! it.s.parent_timing_name }}</div>
       <div class="profiler-number"><span class="profiler-unit">T+</span>{{= MiniProfiler.formatDuration(it.s.start_milliseconds) }} <span class="profiler-unit">ms</span></div>
       <div>
         {{? it.s.is_duplicate}}<span class="profiler-warning">DUPLICATE</span>{{?}}
@@ -233,17 +233,17 @@
       </div>
       <div title="{{? it.s.execute_type == 3}}first result fetched: {{= it.s.first_fetch_duration_milliseconds }}ms{{?}}">{{= MiniProfiler.formatDuration(it.s.duration_milliseconds) }} <span class="profiler-unit">ms</span></div>
       {{? it.s.row_count > 0  }}
-        <div title="number and type of records instantiated by query">{{= it.s.class_name }}: {{= it.s.row_count }}</div>
+        <div title="number and type of records instantiated by query">{{! it.s.class_name }}: {{= it.s.row_count }}</div>
       {{?}}
     </td>
     <td>
       <div class="query">
-        <pre class="profiler-stack-trace">{{= it.s.stack_trace_snippet }}</pre>
+        <pre class="profiler-stack-trace">{{! it.s.stack_trace_snippet }}</pre>
         {{? it.s.cached }}
           <span class="cached"> [CACHE] </span>
         {{?}}
         {{? it.s.formatted_command_string}}
-          <pre class="prettyprint lang-sql"><code>{{= it.s.formatted_command_string }}; {{= MiniProfiler.formatParameters(it.s.parameters) }}</code></pre>
+          <pre class="prettyprint lang-sql"><code>{{= it.s.formatted_command_string }}; {{! MiniProfiler.formatParameters(it.s.parameters) }}</code></pre>
         {{??}}
           <i>Query redacted</i>
         {{?}}
@@ -258,7 +258,7 @@
       {{= it.g.duration }} <span class="profiler-unit">ms</span>
     </td>
     <td class="query">
-      <div>{{= it.g.topReason.name }} &mdash; {{= it.g.topReason.duration.toFixed(2) }} <span class="profiler-unit">ms</span></div>
+      <div>{{! it.g.topReason.name }} &mdash; {{= it.g.topReason.duration.toFixed(2) }} <span class="profiler-unit">ms</span></div>
     </td>
   </tr>
 </script>
@@ -277,7 +277,7 @@
       <tbody>
         {{~ it.list :row}}
           <tr>
-            <td class="request-group"><a href="{{= row.url }}">{{= row.name }}</a></td>
+            <td class="request-group"><a href="{{= row.url }}">{{! row.name }}</a></td>
             <td>{{= MiniProfiler.formatDuration(row.worst_score) }}</td>
             <td>{{= MiniProfiler.formatDuration(row.best_score) }}</td>
             <td>{{= row.snapshots_count }}</td>
@@ -294,7 +294,7 @@
   {{ var data = it.data; }}
   {{ var customFieldsNames = it.allCustomFieldsNames; }}
   {{? data.list && data.list.length }}
-    <h2>Snapshots for {{= data.group_name }}</h2>
+    <h2>Snapshots for {{! data.group_name }}</h2>
     <table class="snapshots-table">
       <thead>
         <tr>
@@ -302,7 +302,7 @@
           <th>Duration (ms)</th>
           <th>SQL Count</th>
           {{~ customFieldsNames :name }}
-            <th>{{= name }}</th>
+            <th>{{! name }}</th>
           {{~}}
           <th>Age</th>
         </tr>
@@ -316,7 +316,7 @@
             <td>{{= MiniProfiler.formatDuration(row.duration) }}</td>
             <td>{{= row.sql_count }}</td>
             {{~ customFieldsNames :name }}
-              <td>{{= row.custom_fields[name] || "" }}</td>
+              <td>{{! row.custom_fields[name] || "" }}</td>
             {{~}}
             <td>
               {{? row.timestamp }}
@@ -328,6 +328,6 @@
       </tbody>
     </table>
   {{??}}
-    <h2>No snapshots for {{= data.group_name }}</h2>
+    <h2>No snapshots for {{! data.group_name }}</h2>
   {{?}}
 </script>

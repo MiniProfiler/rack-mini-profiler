@@ -28,7 +28,7 @@ module Rack
         end
         data_html = <<~HTML
           <div style="display: none;" id="snapshots-data">
-          #{data.to_json}
+          #{html_safe_json(data.to_json)}
           </div>
         HTML
         response = Rack::Response.new([], status, headers)
