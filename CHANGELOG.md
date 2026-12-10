@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 5.0.2 - 2026-12-10
+
+- [SECURITY] Escape request data in the snapshots page, profiler templates, and embedded JSON to prevent cross-site scripting. [GHSA-vpwq-mhp7-6mvh](https://github.com/MiniProfiler/rack-mini-profiler/security/advisories/GHSA-vpwq-mhp7-6mvh)
+- [FIX] Show step names, custom fields, and other names containing `<` or `&` as written. [#676](https://github.com/MiniProfiler/rack-mini-profiler/issues/676)
+
 ## 5.0.1 - 2026-12-09
 
 - [FIX] Label profiled singleton methods as `Class.method` instead of `#<Class:...> method`. [#675](https://github.com/MiniProfiler/rack-mini-profiler/pull/675)

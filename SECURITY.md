@@ -18,14 +18,14 @@ This defines what qualifies for a security advisory. We may still make hardening
 ### Who we defend against
 
 - **Unauthorized HTTP clients** when `authorization_mode` is `:allow_authorized`. They must not be able to bypass authorization to access profiler endpoints, view profile data, trigger profiling or debugging actions, or cause outsized harm (such as crashing the app or exhausting memory/CPU) with small effort.
-- **Untrusted HTTP request data that `rack-mini-profiler` captures automatically** (such as request paths, query strings, headers, and SQL queries). Data we collect automatically from requests must not cause XSS when rendered in the profiler UI.
+- **Untrusted HTTP requests and links, when you use `rack-mini-profiler`'s documented features**, including optional ones such as snapshots or SQL parameter capture. Data that `rack-mini-profiler` reads from requests itself (paths, query strings, headers, the SQL and bind parameters it records, and parameters to its own pages) must not cause XSS in the profiler UI, including when an authorized user opens a crafted link.
 
 ### Who we trust
 
 We do not defend against someone who already controls:
 
 - **Authorized profiler users** (requests where `Rack::MiniProfiler.authorize_request` is called, or any client when `authorization_mode` is `:allow_all`, such as in development). By design, authorized users can inspect SQL queries, backtraces, and timing—and if `enable_advanced_debugging_tools` is enabled, process memory and environment data.
-- **Application code, configuration, and direct Ruby API calls**, including `Rack::MiniProfiler.config`, Rack middleware, environment variables, `Gemfile`, and values your app passes directly to `rack-mini-profiler` APIs (such as `Rack::MiniProfiler.step` or custom fields). Do not pass untrusted user input directly into these APIs.
+- **Application code, configuration, and direct Ruby API calls**, including `Rack::MiniProfiler.config`, Rack middleware, environment variables, `Gemfile`, and values your app passes directly to `rack-mini-profiler` APIs (such as `Rack::MiniProfiler.step` or custom fields). If your app passes untrusted user input to these APIs (custom fields, step or timing names, custom links), rendering it safely is your app's responsibility.
 - **The storage backend** (Redis, Memcached, or local file storage) and the server host.
 - **Misconfigured deployments**, such as running `:allow_all` or `enable_advanced_debugging_tools = true` in production against untrusted traffic.
 
