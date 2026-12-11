@@ -180,6 +180,8 @@ export RACK_MINI_PROFILER_PATCH="false"
 # initializers/rack_profiler.rb: SqlPatches.patch %w(mongo)
 ```
 
+If the `pg` patch is enabled, asynchronous query timings include waits in `PG::Connection` result readers and `PG::Connection#block`, but not waits in application code or `PG::Result#stream_each*`. In pipeline mode, the SQL entries show client send and result handling time, not server execution time. MiniProfiler shows the wait separately as **PostgreSQL pipeline wait**: PostgreSQL can buffer multiple replies, and libpq does not expose a server execution duration on each result. For per-statement server timings when diagnosing a pipeline, use PostgreSQL duration logging, such as `log_min_duration_statement`.
+
 #### Patching Net::HTTP
 
 Other than databases, `rack-mini-profiler` applies a patch to `Net::HTTP`. You may want to disable this patch:

@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
+require_relative 'async_tracking'
+
 class PG::Result
-  alias_method :each_without_profiling, :each
-  alias_method :values_without_profiling, :values
+  SqlPatches::PgAsyncTracking.alias_unprepended_method(self, :each_without_profiling, :each)
+  SqlPatches::PgAsyncTracking.alias_unprepended_method(self, :values_without_profiling, :values)
 
   def values(*args, &blk)
     return values_without_profiling(*args, &blk) unless defined?(@miniprofiler_sql_id)
@@ -22,33 +24,18 @@ class PG::Result
     start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     result       = yield
     elapsed_time = SqlPatches.elapsed_time(start)
-    @miniprofiler_sql_id.report_reader_duration(elapsed_time)
+    SqlPatches::PgAsyncTracking.report_reader_duration(self, elapsed_time)
     result
   end
 end
 
 class PG::Connection
-  alias_method :exec_without_profiling, :exec
-  alias_method :async_exec_without_profiling, :async_exec
-  alias_method :exec_prepared_without_profiling, :exec_prepared
-  alias_method :send_query_prepared_without_profiling, :send_query_prepared
-  alias_method :prepare_without_profiling, :prepare
-
-  if Gem::Version.new(PG::VERSION) >= Gem::Version.new("1.1.0")
-    alias_method :exec_params_without_profiling, :exec_params
+  %i[exec async_exec exec_prepared].each do |name|
+    SqlPatches::PgAsyncTracking.alias_unprepended_method(self, :"#{name}_without_profiling", name)
   end
 
-  def prepare(*args, &blk)
-    # we have no choice but to do this here,
-    # if we do the check for profiling first, our cache may miss critical stuff
-
-    @prepare_map ||= {}
-    @prepare_map[args[0]] = args[1]
-    # dont leak more than 10k ever
-    @prepare_map = {} if @prepare_map.length > 1000
-
-    return prepare_without_profiling(*args, &blk) unless SqlPatches.should_measure?
-    prepare_without_profiling(*args, &blk)
+  if Gem::Version.new(PG::VERSION) >= Gem::Version.new("1.1.0")
+    SqlPatches::PgAsyncTracking.alias_unprepended_method(self, :exec_params_without_profiling, :exec_params)
   end
 
   def exec(*args, &blk)
@@ -87,24 +74,7 @@ class PG::Connection
     start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     result       = exec_prepared_without_profiling(*args, &blk)
     elapsed_time = SqlPatches.elapsed_time(start)
-    mapped       = args[0]
-    mapped       = @prepare_map[mapped] || args[0] if @prepare_map
-    record       = ::Rack::MiniProfiler.record_sql(
-      mapped, elapsed_time, ::Rack::MiniProfiler.binds_to_params(args[1])
-    )
-    result.instance_variable_set("@miniprofiler_sql_id", record) if result
-
-    result
-  end
-
-  def send_query_prepared(*args, &blk)
-    return send_query_prepared_without_profiling(*args, &blk) unless SqlPatches.should_measure?
-
-    start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    result       = send_query_prepared_without_profiling(*args, &blk)
-    elapsed_time = SqlPatches.elapsed_time(start)
-    mapped       = args[0]
-    mapped       = @prepare_map[mapped] || args[0] if @prepare_map
+    mapped       = SqlPatches::PgAsyncTracking.mapped_sql(self, args[0])
     record       = ::Rack::MiniProfiler.record_sql(
       mapped, elapsed_time, ::Rack::MiniProfiler.binds_to_params(args[1])
     )
@@ -127,5 +97,7 @@ class PG::Connection
     result
   end
 
-  alias_method :query, :exec
+  SqlPatches::PgAsyncTracking.alias_unprepended_method(self, :query, :exec)
 end
+
+SqlPatches::PgAsyncTracking.install(PG::Connection, prepend: false)

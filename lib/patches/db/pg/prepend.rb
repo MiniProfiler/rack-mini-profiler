@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'async_tracking'
+
 class PG::Result
   module MiniProfiler
     def values(*args, &blk)
@@ -20,7 +22,7 @@ class PG::Result
       start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       result       = yield
       elapsed_time = SqlPatches.elapsed_time(start)
-      @miniprofiler_sql_id.report_reader_duration(elapsed_time)
+      SqlPatches::PgAsyncTracking.report_reader_duration(self, elapsed_time)
       result
     end
   end
@@ -30,19 +32,6 @@ end
 
 class PG::Connection
   module MiniProfiler
-    def prepare(*args, &blk)
-      # we have no choice but to do this here,
-      # if we do the check for profiling first, our cache may miss critical stuff
-
-      @prepare_map ||= {}
-      @prepare_map[args[0]] = args[1]
-      # dont leak more than 10k ever
-      @prepare_map = {} if @prepare_map.length > 1000
-
-      return super unless SqlPatches.should_measure?
-      super
-    end
-
     def exec(*args, &blk)
       return super unless SqlPatches.should_measure?
 
@@ -79,24 +68,7 @@ class PG::Connection
       start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       result       = super
       elapsed_time = SqlPatches.elapsed_time(start)
-      mapped       = args[0]
-      mapped       = @prepare_map[mapped] || args[0] if @prepare_map
-      record       = ::Rack::MiniProfiler.record_sql(
-        mapped, elapsed_time, ::Rack::MiniProfiler.binds_to_params(args[1])
-      )
-      result.instance_variable_set("@miniprofiler_sql_id", record) if result
-
-      result
-    end
-
-    def send_query_prepared(*args, &blk)
-      return super unless SqlPatches.should_measure?
-
-      start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result       = super
-      elapsed_time = SqlPatches.elapsed_time(start)
-      mapped       = args[0]
-      mapped       = @prepare_map[mapped] || args[0] if @prepare_map
+      mapped       = SqlPatches::PgAsyncTracking.mapped_sql(self, args[0])
       record       = ::Rack::MiniProfiler.record_sql(
         mapped, elapsed_time, ::Rack::MiniProfiler.binds_to_params(args[1])
       )
@@ -123,3 +95,5 @@ class PG::Connection
   prepend MiniProfiler
   alias_method :query, :exec
 end
+
+SqlPatches::PgAsyncTracking.install(PG::Connection, prepend: true)

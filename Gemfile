@@ -15,6 +15,10 @@ group :test do
   gem 'memory_profiler', require: false
 end
 
+group :pg_integration, optional: true do
+  gem 'pg', '>= 1.6', require: false
+end
+
 group :development do
   gem 'guard', platforms: [:mri_22, :mri_23]
   gem 'guard-rspec', platforms: [:mri_22, :mri_23]

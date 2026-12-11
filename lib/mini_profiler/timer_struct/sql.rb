@@ -14,25 +14,7 @@ module Rack
 
           stack_trace = nil
           unless skip_backtrace || duration_ms < Rack::MiniProfiler.config.backtrace_threshold_ms
-            # Allow us to filter the stack trace
-            stack_trace = "".dup
-            # Clean up the stack trace if there are options to do so
-            Kernel.caller.each do |ln|
-              ln.gsub!(Rack::MiniProfiler.config.backtrace_remove, '') if Rack::MiniProfiler.config.backtrace_remove && !full_backtrace
-              if    full_backtrace ||
-                    (
-                      (
-                        Rack::MiniProfiler.config.backtrace_includes.nil? ||
-                        Rack::MiniProfiler.config.backtrace_includes.any? { |regex| ln =~ regex }
-                      ) &&
-                      (
-                        Rack::MiniProfiler.config.backtrace_ignores.nil? ||
-                        Rack::MiniProfiler.config.backtrace_ignores.none? { |regex| ln =~ regex }
-                      )
-                    )
-                stack_trace << ln << "\n"
-              end
-            end
+            stack_trace = format_backtrace(Kernel.caller, full_backtrace)
           end
 
           @parent      = parent
@@ -57,11 +39,27 @@ module Rack
         def report_reader_duration(elapsed_ms, row_count = nil, class_name = nil)
           return if @reported
           @reported = true
-          self[:duration_milliseconds]                += elapsed_ms
-          @parent[:sql_timings_duration_milliseconds] += elapsed_ms
-          @page[:duration_milliseconds_in_sql]        += elapsed_ms
+          add_duration(elapsed_ms)
           self[:row_count] = self[:row_count].to_i + row_count if row_count
           self[:class_name] = class_name if class_name
+        end
+
+        # Time spent waiting for the results of an asynchronously sent command.
+        def add_wait_duration(elapsed_ms, first_fetch:, backtrace: nil, full_backtrace: false)
+          add_duration(elapsed_ms)
+          self[:first_fetch_duration_milliseconds] += elapsed_ms if first_fetch
+
+          return unless backtrace && self[:stack_trace_snippet].nil?
+          return if self[:duration_milliseconds] < Rack::MiniProfiler.config.backtrace_threshold_ms
+
+          self[:stack_trace_snippet] = format_backtrace(backtrace, full_backtrace)
+        end
+
+        def update_query(query)
+          # Redacted snapshots do not have a query to relabel.
+          return if self[:formatted_command_string].nil?
+
+          self[:formatted_command_string] = ERB::Util.html_escape(query)
         end
 
         def trim_binds(binds)
@@ -82,6 +80,30 @@ module Rack
             end
             [name, val]
           end
+        end
+
+        private
+
+        def add_duration(elapsed_ms)
+          self[:duration_milliseconds]                += elapsed_ms
+          @parent[:sql_timings_duration_milliseconds] += elapsed_ms
+          @page[:duration_milliseconds_in_sql]        += elapsed_ms
+        end
+
+        def format_backtrace(backtrace, full_backtrace)
+          config = Rack::MiniProfiler.config
+          backtrace.each_with_object("".dup) do |frame, stack_trace|
+            line = frame.to_s
+            unless full_backtrace
+              line = line.gsub(config.backtrace_remove, '') if config.backtrace_remove
+              next if config.backtrace_includes && config.backtrace_includes.none? { |regex| line =~ regex }
+              next if config.backtrace_ignores && config.backtrace_ignores.any? { |regex| line =~ regex }
+            end
+            stack_trace << line << "\n"
+          end
+        rescue StandardError
+          # An optional backtrace must not prevent the SQL timing from being recorded.
+          nil
         end
       end
     end

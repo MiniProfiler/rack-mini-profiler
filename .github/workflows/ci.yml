@@ -41,3 +41,34 @@ jobs:
         run: bundle exec rspec
       - name: Rubocop
         run: bundle exec rubocop
+
+  postgres:
+    name: PostgreSQL integration (Ruby 3.4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: profiler
+          POSTGRES_PASSWORD: profiler
+          POSTGRES_DB: profiler_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U profiler -d profiler_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      RACK_VERSION: "3.2.0"
+      BUNDLE_WITH: pg_integration
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+          rubygems: latest
+      - name: PostgreSQL integration tests
+        env:
+          RACK_MINI_PROFILER_PG_TEST_URL: postgresql://profiler:profiler@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/profiler_test
+        run: bundle exec rspec spec/integration/pg_async_tracking_spec.rb

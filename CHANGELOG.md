@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## Unreleased
+
+- [FIX] Profile PostgreSQL queries and prepared statements sent through `pg`’s asynchronous API. Time waits inside `pg` result reads and `Connection#block`; waits in pipeline mode are shown separately because a single wait can cover multiple statements.
+
 ## 5.0.2 - 2026-12-10
 
 - [SECURITY] Escape request data in the snapshots page, profiler templates, and embedded JSON to prevent cross-site scripting. [GHSA-vpwq-mhp7-6mvh](https://github.com/MiniProfiler/rack-mini-profiler/security/advisories/GHSA-vpwq-mhp7-6mvh)
