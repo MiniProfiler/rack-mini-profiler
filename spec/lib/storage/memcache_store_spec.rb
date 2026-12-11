@@ -56,6 +56,8 @@ describe Rack::MiniProfiler::MemcacheStore do
     end
 
     it 'returns tokens' do
+      base_time = 1_700_000_000.0
+      allow(@store).to receive(:wall_time).and_return(base_time)
 
       @store.flush_tokens
 
@@ -63,17 +65,78 @@ describe Rack::MiniProfiler::MemcacheStore do
       expect(tokens.length).to eq(1)
       expect(tokens).to eq(@store.allowed_tokens)
 
-      clock_travel(Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1) do
-        new_tokens = @store.allowed_tokens
-        expect(new_tokens.length).to eq(1)
-        expect(new_tokens).to eq(tokens)
+      allow(@store).to receive(:wall_time).and_return(base_time + 1)
+      new_tokens = @store.allowed_tokens
+      expect(new_tokens.length).to eq(1)
+      expect(new_tokens).to eq(tokens)
+
+      # Minor backward clock skew within slack does not force a rotation
+      allow(@store).to receive(:wall_time).and_return(base_time - 60)
+      expect(@store.allowed_tokens).to eq(tokens)
+
+      allow(@store).to receive(:wall_time).and_return(base_time + Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE + 1)
+      new_tokens = @store.allowed_tokens
+      expect(new_tokens.length).to eq(2)
+      expect((new_tokens - tokens).length).to eq(1)
+    end
+
+    it 'does not depend on CLOCK_MONOTONIC across hosts or reboots' do
+      base_time = 1_700_000_000.0
+      allow(@store).to receive(:wall_time).and_return(base_time)
+
+      @store.flush_tokens
+      tokens = nil
+      clock_travel(100_000.0) do
+        tokens = @store.allowed_tokens
       end
 
-      clock_travel(Process.clock_gettime(Process::CLOCK_MONOTONIC) + Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE + 1) do
-        new_tokens = @store.allowed_tokens
-        expect(new_tokens.length).to eq(2)
-        expect((new_tokens - tokens).length).to eq(1)
+      clock_travel(1.0) do
+        expect(@store.allowed_tokens).to eq(tokens)
       end
+
+      clock_travel(100_000_000.0) do
+        expect(@store.allowed_tokens).to eq(tokens)
+      end
+    end
+
+    it 'smoothly rotates legacy monotonic, far-future, or malformed token records' do
+      base_time = 1_700_000_000.0
+      allow(@store).to receive(:wall_time).and_return(base_time)
+
+      client = @store.instance_variable_get(:@client)
+      prefix = @store.instance_variable_get(:@prefix)
+
+      legacy_token = SecureRandom.hex
+      client.set("#{prefix}-tokens", Marshal.dump([legacy_token, nil, 500_000.0]))
+      tokens = @store.allowed_tokens
+      expect(tokens.length).to eq(2)
+      expect(tokens[1]).to eq(legacy_token)
+
+      far_future_token = SecureRandom.hex
+      client.set("#{prefix}-tokens", Marshal.dump([far_future_token, nil, base_time + Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE * 10]))
+      tokens = @store.allowed_tokens
+      expect(tokens.length).to eq(2)
+      expect(tokens[1]).to eq(far_future_token)
+
+      [Float::NAN, Float::INFINITY, Complex(1, 0)].each do |bad_cycle_at|
+        token = SecureRandom.hex
+        client.set("#{prefix}-tokens", Marshal.dump([token, nil, bad_cycle_at]))
+        tokens = @store.allowed_tokens
+        expect(tokens.length).to eq(2)
+        expect(tokens[1]).to eq(token)
+      end
+
+      # Non-array payload (even a 32-char string) must not be promoted to key2
+      stray_string = SecureRandom.hex
+      client.set("#{prefix}-tokens", Marshal.dump(stray_string))
+      tokens = @store.allowed_tokens
+      expect(tokens.length).to eq(1)
+      expect(tokens).not_to include(stray_string)
+
+      # Corrupt Marshal bytes recover cleanly instead of raising
+      client.set("#{prefix}-tokens", "not valid marshal data")
+      tokens = @store.allowed_tokens
+      expect(tokens.length).to eq(1)
     end
   end
 

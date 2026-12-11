@@ -92,6 +92,16 @@ module Rack
         data.reverse!
         data
       end
+
+      private
+
+      def wall_time
+        Time.now.to_f
+      end
+
+      def valid_cycle_at?(cycle_at, now, timeout)
+        (Float === cycle_at || Integer === cycle_at) && cycle_at > now && cycle_at <= now + timeout * 2
+      end
     end
   end
 end

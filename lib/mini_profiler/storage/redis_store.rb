@@ -38,22 +38,14 @@ module Rack
 
       def set_unviewed(user, id)
         key = user_key(user)
-        if redis.call([:exists, prefixed_id(id)]) == 1
-          expire_at = Process.clock_gettime(Process::CLOCK_MONOTONIC).to_i + redis.ttl(prefixed_id(id))
-          redis.zadd(key, expire_at, id)
-        end
+        add_unviewed_id(key, id)
         redis.expire(key, @expires_in_seconds)
       end
 
       def set_all_unviewed(user, ids)
         key = user_key(user)
         redis.del(key)
-        ids.each do |id|
-          if redis.call([:exists, prefixed_id(id)]) == 1
-            expire_at = Process.clock_gettime(Process::CLOCK_MONOTONIC).to_i + redis.ttl(prefixed_id(id))
-            redis.zadd(key, expire_at, id)
-          end
-        end
+        ids.each { |id| add_unviewed_id(key, id) }
         redis.expire(key, @expires_in_seconds)
       end
 
@@ -64,7 +56,7 @@ module Rack
       # Remove expired ids from the unviewed sorted set and return the remaining ids
       def get_unviewed_ids(user)
         key = user_key(user)
-        redis.zremrangebyscore(key, '-inf', Process.clock_gettime(Process::CLOCK_MONOTONIC).to_i)
+        redis.zremrangebyscore(key, '-inf', wall_time)
         redis.zrevrangebyscore(key, '+inf', '-inf')
       end
 
@@ -261,8 +253,17 @@ unviewed_ids: #{get_unviewed_ids(user)}
 
       private
 
+      def add_unviewed_id(key, id)
+        ttl = redis.ttl(prefixed_id(id))
+        if ttl >= 0
+          redis.zadd(key, wall_time + ttl, id)
+        elsif ttl == -1
+          redis.zadd(key, wall_time + @expires_in_seconds, id)
+        end
+      end
+
       def user_key(user)
-        "#{@prefix}-#{user}-v1"
+        "#{@prefix}-#{user}-v2"
       end
 
       def prefixed_id(id)

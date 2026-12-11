@@ -71,29 +71,35 @@ module Rack
       end
 
       def allowed_tokens
-
         token_info = @client.get("#{@prefix}-tokens")
         key1, key2, cycle_at = nil
+        now = wall_time
+        timeout = Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE
 
         if token_info
-          # rubocop:disable Security/MarshalLoad
-          key1, key2, cycle_at = Marshal.load(token_info)
-          # rubocop:enable Security/MarshalLoad
+          decoded = begin
+            # rubocop:disable Security/MarshalLoad
+            Marshal.load(token_info)
+            # rubocop:enable Security/MarshalLoad
+          rescue ArgumentError, TypeError
+            nil
+          end
 
-          key1 = nil unless key1 && key1.length == 32
-          key2 = nil unless key2 && key2.length == 32
+          if Array === decoded
+            key1, key2, cycle_at = decoded
+            key1 = nil unless String === key1 && key1.length == 32
+            key2 = nil unless String === key2 && key2.length == 32
 
-          if key1 && cycle_at && (cycle_at > Process.clock_gettime(Process::CLOCK_MONOTONIC))
-            return [key1, key2].compact
+            if key1 && valid_cycle_at?(cycle_at, now, timeout)
+              return [key1, key2].compact
+            end
           end
         end
-
-        timeout = Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE
 
         # cycle keys
         key2 = key1
         key1 = SecureRandom.hex
-        cycle_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+        cycle_at = now + timeout
 
         @client.set("#{@prefix}-tokens", Marshal::dump([key1, key2, cycle_at]))
 

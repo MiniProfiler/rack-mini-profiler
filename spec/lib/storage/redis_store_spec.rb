@@ -110,6 +110,58 @@ describe Rack::MiniProfiler::RedisStore do
       # By now, the first struct should have expired and should no longer be returned
       expect(store.get_unviewed_ids(user)).to eq([page_structs.last[:id]])
     end
+
+    it 'does not depend on CLOCK_MONOTONIC across hosts or reboots' do
+      store.save(page_structs.first)
+      clock_travel(100.0) do
+        store.set_unviewed(user, page_structs.first[:id])
+      end
+
+      # Simulate a second server with a much higher monotonic uptime
+      clock_travel(100_000_000.0) do
+        expect(store.get_unviewed_ids(user)).to eq([page_structs.first[:id]])
+      end
+
+      # Simulate a reboot where monotonic clock resets near zero
+      clock_travel(1.0) do
+        expect(store.get_unviewed_ids(user)).to eq([page_structs.first[:id]])
+      end
+    end
+
+    it 'expires unviewed ids using wall-clock time without colliding with legacy v1 keys' do
+      base_time = 1_700_000_000.0
+      allow(store).to receive(:wall_time).and_return(base_time)
+
+      store.save(page_structs.first)
+      store.set_all_unviewed(user, [page_structs.first[:id]])
+
+      # Legacy v1 sorted set with monotonic scores remains untouched for old nodes during rolling upgrades
+      legacy_key = "#{store.prefix}-#{user}-v1"
+      store.send(:redis).zadd(legacy_key, 500_000, 'legacy-id')
+
+      expect(store.get_unviewed_ids(user)).to eq([page_structs.first[:id]])
+      expect(store.send(:redis).zrange(legacy_key, 0, -1)).to eq(['legacy-id'])
+
+      allow(store).to receive(:wall_time).and_return(base_time + 10)
+      expect(store.get_unviewed_ids(user)).to eq([])
+    end
+
+    it 'handles Redis TTL sentinels (-2 missing and -1 no expiry) cleanly' do
+      base_time = 1_700_000_000.0
+      allow(store).to receive(:wall_time).and_return(base_time)
+
+      # Missing key (TTL == -2) is not added to the unviewed set
+      store.set_unviewed(user, 'missing-id')
+      expect(store.get_unviewed_ids(user)).to eq([])
+
+      # Key without expiration (TTL == -1) falls back to @expires_in_seconds
+      store.send(:redis).set("#{store.prefix}no-ttl-id", 'payload')
+      store.set_unviewed(user, 'no-ttl-id')
+      expect(store.get_unviewed_ids(user)).to eq(['no-ttl-id'])
+
+      allow(store).to receive(:wall_time).and_return(base_time + 5)
+      expect(store.get_unviewed_ids(user)).to eq([])
+    end
   end
 
   describe 'allowed_tokens' do

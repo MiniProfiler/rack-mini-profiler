@@ -144,15 +144,20 @@ module Rack
 
       def allowed_tokens
         @auth_token_lock.synchronize {
-          token1, token2, cycle_at = @auth_token_cache[""]
+          cached = @auth_token_cache[""]
+          token1, token2, cycle_at = Array === cached ? cached : nil
+          token1 = nil unless String === token1 && token1.length == 32
+          token2 = nil unless String === token2 && token2.length == 32
 
-          unless cycle_at && (Float === cycle_at) && (cycle_at > Process.clock_gettime(Process::CLOCK_MONOTONIC))
+          now = wall_time
+          timeout = Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE
+
+          unless token1 && valid_cycle_at?(cycle_at, now, timeout)
             token2 = token1
             token1 = SecureRandom.hex
-            cycle_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) + Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE
+            cycle_at = now + timeout
+            @auth_token_cache[""] = [token1, token2, cycle_at]
           end
-
-          @auth_token_cache[""] = [token1, token2, cycle_at]
 
           [token1, token2].compact
         }
