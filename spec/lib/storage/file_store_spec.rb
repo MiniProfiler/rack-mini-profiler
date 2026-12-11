@@ -5,9 +5,13 @@ describe Rack::MiniProfiler::FileStore do
   context 'page struct' do
 
     before do
-      tmp = File.expand_path(__FILE__ + "/../../../tmp")
-      Dir::mkdir(tmp) unless File.exist?(tmp)
-      @store = Rack::MiniProfiler::FileStore.new(path: tmp)
+      @tmp_path = Dir.mktmpdir
+      @path = File.join(@tmp_path, 'cache')
+      @store = Rack::MiniProfiler::FileStore.new(path: @path)
+    end
+
+    after do
+      FileUtils.remove_entry(@tmp_path)
     end
 
     describe 'allowed_tokens' do
@@ -81,7 +85,7 @@ describe Rack::MiniProfiler::FileStore do
         expect(tokens.length).to eq(2)
         expect(tokens[1]).to eq(far_future_token)
 
-        [Float::NAN, Float::INFINITY, Complex(1, 0)].each do |bad_cycle_at|
+        [nil, 'invalid', {}, []].each do |bad_cycle_at|
           token = SecureRandom.hex
           cache[""] = [token, nil, bad_cycle_at]
           tokens = @store.allowed_tokens
@@ -95,6 +99,19 @@ describe Rack::MiniProfiler::FileStore do
         tokens = @store.allowed_tokens
         expect(tokens.length).to eq(1)
         expect(tokens).not_to include(stray_string)
+
+        token_file = Dir.glob(File.join(@path, 'tokens_*')).first
+        File.write(token_file, '{')
+        expect(@store.allowed_tokens.size).to eq(1)
+        expect(JSON.parse(File.read(token_file))).to be_an(Array)
+      end
+
+      it 'deletes the cached token record when flushed' do
+        @store.allowed_tokens
+        expect(Dir.children(@path)).to include(a_string_starting_with('tokens_'))
+        @store.flush_tokens
+        expect(Dir.children(@path)).to be_empty
+        expect(@store.flush_tokens).to be_nil
       end
 
       it 'does not rewrite the token file when tokens have not cycled' do
@@ -110,22 +127,106 @@ describe Rack::MiniProfiler::FileStore do
       end
     end
 
+    describe 'cleanup_cache' do
+      it 'removes expired orphan temp files but leaves recent writes alone' do
+        expired = File.join(@path, '.mp_cache-expired')
+        fresh = File.join(@path, '.mp_cache-fresh')
+        File.write(expired, '')
+        File.write(fresh, '')
+        past = Time.now - described_class::EXPIRES_IN_SECONDS - 1
+        File.utime(past, past, expired)
+
+        @store.cleanup_cache
+        expect(File).not_to exist(expired)
+        expect(File).to exist(fresh)
+      end
+
+      it 'continues cleaning after another process removes a file' do
+        missing = File.join(@path, '.mp_cache-missing')
+        expired = File.join(@path, '.mp_cache-expired')
+        File.write(expired, '')
+        past = Time.now - described_class::EXPIRES_IN_SECONDS - 1
+        File.utime(past, past, expired)
+        allow(Dir).to receive(:children).and_call_original
+        allow(Dir).to receive(:children).with(@path).and_return([File.basename(missing), File.basename(expired)])
+
+        @store.cleanup_cache
+        expect(File).not_to exist(expired)
+      end
+    end
+
     describe 'storage' do
 
       it 'can store a PageStruct and retrieve it' do
         page_struct = Rack::MiniProfiler::TimerStruct::Page.new({})
-        page_struct[:id] = "XYZ"
-        page_struct[:random] = "random"
+        page_struct[:random] = 'random'
+        page_struct[:custom_fields] = { 'field' => 'value' }
+        page_struct[:flamegraph] = { 'samples' => 3 }
         @store.save(page_struct)
-        page_struct = @store.load('XYZ')
-        expect(page_struct[:random]).to eq("random")
-        expect(page_struct[:id]).to eq("XYZ")
+
+        loaded = @store.load(page_struct[:id])
+        expect(loaded[:random]).to eq('random')
+        expect(loaded[:id]).to eq(page_struct[:id])
+        expect(loaded[:custom_fields]).to eq(page_struct[:custom_fields])
+        expect(loaded[:flamegraph]).to eq(page_struct[:flamegraph])
+        expect(JSON.parse(File.read(Dir.glob(File.join(@path, 'mp_timers_*')).first))).to include('id' => page_struct[:id])
+      end
+
+      it 'treats a corrupt JSON page file as a cache miss' do
+        page = Rack::MiniProfiler::TimerStruct::Page.new({})
+        @store.save(page)
+        timer_file = Dir.glob(File.join(@path, 'mp_timers_*')).first
+        File.write(timer_file, '{')
+        expect(@store.load(page[:id])).to be_nil
+      end
+
+      it 'keeps the existing file and cleans up the temporary file when rename fails' do
+        page = Rack::MiniProfiler::TimerStruct::Page.new({})
+        @store.save(page)
+        files = Dir.children(@path)
+        page[:has_user_viewed] = true
+
+        allow(File).to receive(:rename).and_raise(Errno::EACCES)
+        expect { @store.save(page) }.to raise_error(Errno::EACCES)
+        expect(Dir.children(@path)).to eq(files)
+        expect(@store.load(page[:id])[:has_user_viewed]).to eq(false)
+      end
+
+      it 'keeps untrusted page IDs and users inside the cache directory' do
+        Dir.mkdir(File.join(@path, 'mp_timers_subdir'))
+        Dir.mkdir(File.join(@path, 'mp_views_subdir'))
+        id = 'subdir/../../outside-timer'
+        user = 'subdir/../../outside-views'
+        page = Rack::MiniProfiler::TimerStruct::Page.new({})
+        page[:id] = id
+        @store.save(page)
+        @store.set_unviewed(user, id)
+
+        expect(File.exist?(File.join(@tmp_path, 'outside-timer'))).to eq(false)
+        expect(File.exist?(File.join(@tmp_path, 'outside-views'))).to eq(false)
+        expect(Dir.children(@path)).to include(a_string_matching(/\Amp_timers_[0-9a-f]{64}\z/))
+        expect(Dir.children(@path)).to include(a_string_matching(/\Amp_views_[0-9a-f]{64}\z/))
+        expect(@store.load(id)[:id]).to eq(id)
+        expect(@store.get_unviewed_ids(user)).to eq([id])
       end
 
       it 'can list unviewed items for a user' do
         @store.set_unviewed('a', 'XYZ')
         @store.set_unviewed('a', 'ABC')
         expect(@store.get_unviewed_ids('a').sort.to_a).to eq(['XYZ', 'ABC'].sort.to_a)
+      end
+
+      it 'filters non-string elements when reading or updating saved unviewed IDs' do
+        cache = @store.instance_variable_get(:@user_view_cache)
+        cache['a'] = ['XYZ', nil, 42, {}]
+        expect(@store.get_unviewed_ids('a')).to eq(['XYZ'])
+
+        @store.set_unviewed('a', 'ABC')
+        expect(cache['a']).to eq(%w[XYZ ABC])
+
+        cache['a'] = ['XYZ', 'ABC', []]
+        @store.set_viewed('a', 'XYZ')
+        expect(cache['a']).to eq(['ABC'])
       end
 
       it 'can set all unviewed items for a user' do

@@ -367,6 +367,35 @@ describe Rack::MiniProfiler do
       expect(stack).to be_nil
     end
 
+    context 'when default_backtrace_level is :none' do
+      before { Rack::MiniProfiler.config.default_backtrace_level = :none }
+
+      def sql_stack
+        load_prof(last_response)[:root][:sql_timings][0][:stack_trace_snippet]
+      end
+
+      it 'omits db backtraces by default' do
+        get '/db'
+        expect(sql_stack).to be_nil
+      end
+
+      it 'keeps pp=normal-backtrace sticky' do
+        get '/db?pp=normal-backtrace'
+        expect(sql_stack).not_to be_nil
+        expect(last_response.headers[Rack::SET_COOKIE]).to include('bt%3D3')
+
+        get '/db'
+        expect(sql_stack).not_to be_nil
+
+        get '/db?pp=no-backtrace'
+        expect(sql_stack).to be_nil
+        expect(last_response.headers[Rack::SET_COOKIE]).not_to include('bt%3D')
+
+        get '/db'
+        expect(sql_stack).to be_nil
+      end
+    end
+
     it 'disables functionality if requested' do
       get '/html?pp=disable'
       expect(last_response.body).not_to include('/mini-profiler-resources/includes.js')

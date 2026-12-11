@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
+require 'digest/sha2'
+require 'fileutils'
+require 'json'
 require 'securerandom'
+require 'tempfile'
 
 module Rack
   class MiniProfiler
@@ -17,32 +21,42 @@ module Rack
         end
 
         def [](key)
-          begin
-            data = ::File.open(path(key), "rb") { |f| f.read }
-            # rubocop:disable Security/MarshalLoad
-            Marshal.load data
-            # rubocop:enable Security/MarshalLoad
-          rescue
-            nil
-          end
+          data = read(key)
+          return unless data && data.force_encoding(Encoding::UTF_8).valid_encoding?
+
+          ::JSON.parse(data)
+        rescue ::JSON::ParserError
+          nil
         end
 
         def []=(key, val)
-          ::File.open(path(key), "wb+") do |f|
-            f.sync = true
-            f.write Marshal.dump(val)
+          write(key, ::JSON.generate(val))
+        end
+
+        def read(key)
+          ::File.binread(path(key))
+        rescue SystemCallError
+          nil
+        end
+
+        def write(key, data)
+          Tempfile.create('.mp_cache-', @path, binmode: true) do |file|
+            file.write(data)
+            file.close
+            ::File.rename(file.path, path(key))
           end
         end
 
+        def delete(key)
+          ::File.delete(path(key))
+        rescue Errno::ENOENT
+          nil
+        end
+
         private
-        if Gem.win_platform?
-          def path(key)
-            @path.dup << "/" << @prefix << "_" << key.gsub(/:/, '_')
-          end
-        else
-          def path(key)
-            @path.dup << "/" << @prefix << "_" << key
-          end
+
+        def path(key)
+          ::File.join(@path, "#{@prefix}_#{Digest::SHA256.hexdigest(key.to_s)}")
         end
       end
 
@@ -69,24 +83,22 @@ module Rack
           cleanup_cache_cycle = 3600
           cycle_count = 1
 
-          begin
-            until Thread.current[:should_exit] do
-              # TODO: a sane retry count before bailing
-
-              # We don't want to hit the filesystem every 10s to clean up the cache so we need to do a bit of
-              # accounting to avoid sleeping that entire time.  We don't want to sleep for the entire period because
-              # it means the thread will stay live in hot deployment scenarios, keeping a potentially large memory
-              # graph from being garbage collected upon undeploy.
-              if cycle_count * interval >= cleanup_cache_cycle
-                cycle_count = 1
+          until Thread.current[:should_exit] do
+            # We don't want to hit the filesystem every 10s to clean up the cache so we need to do a bit of
+            # accounting to avoid sleeping that entire time.  We don't want to sleep for the entire period because
+            # it means the thread will stay live in hot deployment scenarios, keeping a potentially large memory
+            # graph from being garbage collected upon undeploy.
+            if cycle_count * interval >= cleanup_cache_cycle
+              cycle_count = 1
+              begin
                 me.cleanup_cache
+              rescue StandardError
+                # A failed sweep should not prevent later ones.
               end
-
-              sleep(interval)
-              cycle_count += 1
             end
-          rescue
-            # don't crash the thread, we can clean up next time
+
+            sleep(interval)
+            cycle_count += 1
           end
         end
 
@@ -95,30 +107,27 @@ module Rack
 
       def save(page_struct)
         @timer_struct_lock.synchronize {
-          @timer_struct_cache[page_struct[:id]] = page_struct
+          @timer_struct_cache.write(page_struct[:id], page_struct.to_storage_json)
         }
       end
 
       def load(id)
         @timer_struct_lock.synchronize {
-          @timer_struct_cache[id]
+          TimerStruct::Page.from_storage_json(@timer_struct_cache.read(id))
         }
       end
 
       def set_unviewed(user, id)
         @user_view_lock.synchronize {
-          current = @user_view_cache[user]
-          current = [] unless Array === current
-          current << id
+          current = unviewed_ids(user) || []
+          current << id if String === id
           @user_view_cache[user] = current.uniq
         }
       end
 
       def set_viewed(user, id)
         @user_view_lock.synchronize {
-          @user_view_cache[user] ||= []
-          current = @user_view_cache[user]
-          current = [] unless Array === current
+          current = unviewed_ids(user) || []
           current.delete(id)
           @user_view_cache[user] = current.uniq
         }
@@ -126,19 +135,19 @@ module Rack
 
       def set_all_unviewed(user, ids)
         @user_view_lock.synchronize {
-          @user_view_cache[user] = ids.uniq
+          @user_view_cache[user] = ids.grep(String).uniq
         }
       end
 
       def get_unviewed_ids(user)
         @user_view_lock.synchronize {
-          @user_view_cache[user]
+          unviewed_ids(user)
         }
       end
 
       def flush_tokens
         @auth_token_lock.synchronize {
-          @auth_token_cache[""] = nil
+          @auth_token_cache.delete('')
         }
       end
 
@@ -164,19 +173,30 @@ module Rack
       end
 
       def cleanup_cache
-        files = Dir.entries(@path)
-        @timer_struct_lock.synchronize {
-          files.each do |f|
-            f = @path + '/' + f
-            ::File.delete f if ::File.basename(f) =~ (/^mp_timers/) && ((Time.now - ::File.mtime(f)) > @expires_in_seconds)
-          end
-        }
-        @user_view_lock.synchronize {
-          files.each do |f|
-            f = @path + '/' + f
-            ::File.delete f if ::File.basename(f) =~ (/^mp_views/) && ((Time.now - ::File.mtime(f)) > @expires_in_seconds)
-          end
-        }
+        files = Dir.children(@path)
+        cutoff = Time.now - @expires_in_seconds
+        @timer_struct_lock.synchronize { delete_expired_files(files, 'mp_timers_', cutoff) }
+        @user_view_lock.synchronize { delete_expired_files(files, 'mp_views_', cutoff) }
+        delete_expired_files(files, '.mp_cache-', cutoff)
+      end
+
+      private
+
+      def unviewed_ids(user)
+        ids = @user_view_cache[user]
+        ids.grep(String) if Array === ids
+      end
+
+      def delete_expired_files(files, prefix, cutoff)
+        files.each do |name|
+          next unless name.start_with?(prefix)
+
+          path = ::File.join(@path, name)
+          stat = ::File.lstat(path)
+          ::File.delete(path) if stat.file? && stat.mtime < cutoff
+        rescue Errno::ENOENT
+          # Another process may have renamed or removed the file.
+        end
       end
 
     end

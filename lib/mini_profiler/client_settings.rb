@@ -6,12 +6,20 @@ module Rack
 
       COOKIE_NAME = "__profilin"
 
+      # BACKTRACE_DEFAULT means "no override": use config.default_backtrace_level
       BACKTRACE_DEFAULT = nil
       BACKTRACE_FULL    = 1
       BACKTRACE_NONE    = 2
+      BACKTRACE_NORMAL  = 3
+
+      BACKTRACE_LEVELS = {
+        normal: BACKTRACE_NORMAL,
+        none: BACKTRACE_NONE,
+        full: BACKTRACE_FULL
+      }.freeze
 
       attr_accessor :disable_profiling
-      attr_accessor :backtrace_level
+      attr_reader :backtrace_level
 
       def initialize(env, store, start)
         @request = ::Rack::Request.new(env)
@@ -31,7 +39,7 @@ module Rack
           end
         end
 
-        if !@backtrace_level.nil? && (@backtrace_level == 0 || @backtrace_level > BACKTRACE_NONE)
+        if !@backtrace_level.nil? && (@backtrace_level == 0 || @backtrace_level > BACKTRACE_NORMAL)
           @backtrace_level = nil
         end
 
@@ -111,16 +119,32 @@ module Rack
         @disable_profiling
       end
 
-      def backtrace_full?
-        @backtrace_level == BACKTRACE_FULL
+      # Only overrides of the configured default are stored (and sent in the cookie)
+      def backtrace_level=(level)
+        level = BACKTRACE_DEFAULT if level == default_backtrace_level
+        @backtrace_level = level
       end
 
-      def backtrace_default?
-        @backtrace_level == BACKTRACE_DEFAULT
+      def default_backtrace_level
+        level = MiniProfiler.config.default_backtrace_level
+        BACKTRACE_LEVELS.fetch(level && level.to_sym, BACKTRACE_NORMAL)
       end
+
+      def effective_backtrace_level
+        @backtrace_level || default_backtrace_level
+      end
+
+      def backtrace_full?
+        effective_backtrace_level == BACKTRACE_FULL
+      end
+
+      def backtrace_normal?
+        effective_backtrace_level == BACKTRACE_NORMAL
+      end
+      alias_method :backtrace_default?, :backtrace_normal?
 
       def backtrace_none?
-        @backtrace_level == BACKTRACE_NONE
+        effective_backtrace_level == BACKTRACE_NONE
       end
     end
   end

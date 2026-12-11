@@ -84,6 +84,42 @@ describe Rack::MiniProfiler::ClientSettings do
     end
   end
 
+  describe "default_backtrace_level" do
+    after { Rack::MiniProfiler.reset_config }
+
+    def build_settings(cookie = nil)
+      env = cookie ? { "HTTP_COOKIE" => "__profilin=#{URI.encode_www_form_component(cookie)};" } : {}
+      Rack::MiniProfiler::ClientSettings.new(env, Rack::MiniProfiler::MemoryStore.new, Process.clock_gettime(Process::CLOCK_MONOTONIC))
+    end
+
+    it "uses normal backtraces by default" do
+      settings = build_settings
+      expect(settings.backtrace_normal?).to be(true)
+      expect(settings.backtrace_none?).to be(false)
+    end
+
+    it "uses the configured level when there is no override" do
+      Rack::MiniProfiler.config.default_backtrace_level = :none
+      expect(build_settings.backtrace_none?).to be(true)
+    end
+
+    it "lets the cookie override the configured level" do
+      Rack::MiniProfiler.config.default_backtrace_level = :none
+      expect(build_settings("p=t,bt=3").backtrace_normal?).to be(true)
+    end
+
+    it "does not store an override matching the configured level" do
+      Rack::MiniProfiler.config.default_backtrace_level = :none
+      settings = build_settings("p=t,bt=3")
+      settings.backtrace_level = Rack::MiniProfiler::ClientSettings::BACKTRACE_NONE
+      expect(settings.backtrace_level).to be_nil
+
+      hash = {}
+      settings.write!(hash)
+      expect(hash[Rack::SET_COOKIE]).not_to include("bt")
+    end
+  end
+
   it "does not have settings by default" do
     expect(Rack::MiniProfiler::ClientSettings.new({}, Rack::MiniProfiler::MemoryStore.new, Process.clock_gettime(Process::CLOCK_MONOTONIC))
       .has_valid_cookie?).to eq(false)

@@ -46,6 +46,14 @@ describe Rack::MiniProfiler::MemcacheStore do
         expect(@store.get_unviewed_ids('a')).to eq(['ABC'])
       end
 
+      it 'ignores entries flagged as serialized by a default Dalli client' do
+        prefix = @store.instance_variable_get(:@prefix)
+        default_client = Dalli::Client.new
+        default_client.set("#{prefix}flagged", { 'id' => 'flagged' })
+
+        expect(@store.load('flagged')).to be_nil
+      end
+
     end
 
   end
@@ -107,20 +115,21 @@ describe Rack::MiniProfiler::MemcacheStore do
       prefix = @store.instance_variable_get(:@prefix)
 
       legacy_token = SecureRandom.hex
-      client.set("#{prefix}-tokens", Marshal.dump([legacy_token, nil, 500_000.0]))
+      client.set("#{prefix}-tokens", JSON.generate([legacy_token, nil, 500_000.0]), nil, raw: true)
       tokens = @store.allowed_tokens
       expect(tokens.length).to eq(2)
       expect(tokens[1]).to eq(legacy_token)
 
       far_future_token = SecureRandom.hex
-      client.set("#{prefix}-tokens", Marshal.dump([far_future_token, nil, base_time + Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE * 10]))
+      far_future_time = base_time + Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE * 10
+      client.set("#{prefix}-tokens", JSON.generate([far_future_token, nil, far_future_time]), nil, raw: true)
       tokens = @store.allowed_tokens
       expect(tokens.length).to eq(2)
       expect(tokens[1]).to eq(far_future_token)
 
-      [Float::NAN, Float::INFINITY, Complex(1, 0)].each do |bad_cycle_at|
+      [nil, 'invalid', {}, []].each do |bad_cycle_at|
         token = SecureRandom.hex
-        client.set("#{prefix}-tokens", Marshal.dump([token, nil, bad_cycle_at]))
+        client.set("#{prefix}-tokens", JSON.generate([token, nil, bad_cycle_at]), nil, raw: true)
         tokens = @store.allowed_tokens
         expect(tokens.length).to eq(2)
         expect(tokens[1]).to eq(token)
@@ -128,13 +137,12 @@ describe Rack::MiniProfiler::MemcacheStore do
 
       # Non-array payload (even a 32-char string) must not be promoted to key2
       stray_string = SecureRandom.hex
-      client.set("#{prefix}-tokens", Marshal.dump(stray_string))
+      client.set("#{prefix}-tokens", JSON.generate(stray_string), nil, raw: true)
       tokens = @store.allowed_tokens
       expect(tokens.length).to eq(1)
       expect(tokens).not_to include(stray_string)
 
-      # Corrupt Marshal bytes recover cleanly instead of raising
-      client.set("#{prefix}-tokens", "not valid marshal data")
+      client.set("#{prefix}-tokens", 'not valid JSON', nil, raw: true)
       tokens = @store.allowed_tokens
       expect(tokens.length).to eq(1)
     end
@@ -143,12 +151,30 @@ describe Rack::MiniProfiler::MemcacheStore do
   context 'passing in a Memcache client' do
     describe 'client' do
       it 'uses the passed in object rather than creating a new one' do
+        require 'dalli'
+
         client = instance_double("memcache-client")
         store = Rack::MiniProfiler::MemcacheStore.new(client: client)
 
         expect(client).to receive(:get)
         expect(Dalli::Client).not_to receive(:new)
         store.load("XYZ")
+      end
+
+      it 'rejects a real Dalli::Client without RawSerializer' do
+        require 'dalli'
+
+        expect {
+          Rack::MiniProfiler::MemcacheStore.new(client: Dalli::Client.new)
+        }.to raise_error(ArgumentError, /RawSerializer/)
+      end
+
+      it 'accepts a real Dalli::Client configured with RawSerializer' do
+        require 'dalli'
+
+        client = Dalli::Client.new(nil, serializer: Rack::MiniProfiler::MemcacheStore::RawSerializer, compress: false)
+        store = Rack::MiniProfiler::MemcacheStore.new(client: client)
+        expect(store.alive?).to be(true)
       end
     end
   end

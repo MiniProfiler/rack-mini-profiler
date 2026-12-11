@@ -48,14 +48,30 @@ describe Rack::MiniProfiler::RedisStore do
   context 'page struct' do
     describe 'storage' do
       it 'can store a PageStruct and retrieve it' do
-        page_structs.first[:id] = "XYZ"
-        page_structs.first[:random] = "random"
-        store.save(page_structs.first)
+        page = page_structs.first
+        page[:id] = 'XYZ'
+        page[:random] = 'random'
+        page[:custom_fields] = { 'field' => 'value' }
+        page[:flamegraph] = { 'samples' => 3 }
+        page.root.add_sql('SELECT 1', 1, page, nil, true)
+        store.save(page)
 
-        page_struct = store.load(page_structs.first[:id])
+        loaded = store.load(page[:id])
+        expect(loaded[:random]).to eq('random')
+        expect(loaded[:id]).to eq('XYZ')
+        expect(loaded[:custom_fields]).to eq(page[:custom_fields])
+        expect(loaded[:flamegraph]).to eq(page[:flamegraph])
+        expect(loaded.root[:sql_timings].first[:formatted_command_string]).to eq('SELECT 1')
+      end
 
-        expect(page_struct[:random]).to eq("random")
-        expect(page_struct[:id]).to eq("XYZ")
+      it 'deletes corrupt or non-page JSON values on load' do
+        redis = store.send(:redis)
+        key = "#{store.prefix}:page:XYZ"
+        ['{', '[]', '{}'].each do |raw|
+          redis.set(key, raw)
+          expect(store.load('XYZ')).to be_nil
+          expect(redis.get(key)).to be_nil
+        end
       end
 
       it 'can list unviewed items for a user' do
@@ -155,7 +171,7 @@ describe Rack::MiniProfiler::RedisStore do
       expect(store.get_unviewed_ids(user)).to eq([])
 
       # Key without expiration (TTL == -1) falls back to @expires_in_seconds
-      store.send(:redis).set("#{store.prefix}no-ttl-id", 'payload')
+      store.send(:redis).set("#{store.prefix}:page:no-ttl-id", 'payload')
       store.set_unviewed(user, 'no-ttl-id')
       expect(store.get_unviewed_ids(user)).to eq(['no-ttl-id'])
 
@@ -165,6 +181,13 @@ describe Rack::MiniProfiler::RedisStore do
   end
 
   describe 'allowed_tokens' do
+    it 'does not delete tokens when looking up a similarly named page' do
+      tokens = store.allowed_tokens
+
+      expect(store.load('-key1')).to be_nil
+      expect(store.allowed_tokens).to eq(tokens)
+    end
+
     it 'returns tokens' do
       store.flush_tokens
 
@@ -230,17 +253,8 @@ describe Rack::MiniProfiler::RedisStore do
       expect(overview.size).to eq(1)
       expect(overview.first[:worst_score]).to eq(2.0)
 
-      # reach to redis and shuffle the data so it becomes corrupted and
-      # snapshot fails to load
       redis = store.send(:redis)
-      redis.hset(
-        store.send(:group_snapshot_hash_key, 'group1'),
-        page2[:id],
-        redis.hget(
-          store.send(:group_snapshot_hash_key, 'group1'),
-          page2[:id]
-        ).b.split('').shuffle.join
-      )
+      redis.hset(store.send(:group_snapshot_hash_key, 'group1'), page2[:id], '{')
 
       snapshots = store.fetch_snapshots_group('group1')
       expect(snapshots.map { |s| s[:id] }).to contain_exactly(page1[:id])
@@ -249,14 +263,7 @@ describe Rack::MiniProfiler::RedisStore do
       expect(overview.size).to eq(1)
       expect(overview.first[:worst_score]).to eq(1.0)
 
-      redis.hset(
-        store.send(:group_snapshot_hash_key, 'group1'),
-        page1[:id],
-        redis.hget(
-          store.send(:group_snapshot_hash_key, 'group1'),
-          page1[:id]
-        ).b.split('').shuffle.join
-      )
+      redis.hset(store.send(:group_snapshot_hash_key, 'group1'), page1[:id], '[]')
 
       snapshots = store.fetch_snapshots_group('group1')
       expect(snapshots.size).to eq(0)
@@ -275,20 +282,12 @@ describe Rack::MiniProfiler::RedisStore do
       store.send(:wipe_snapshots_data)
 
       corrupt_page = Rack::MiniProfiler::TimerStruct::Page.new({})
+      corrupt_page[:id] = 'group1'
       corrupt_page[:root].record_time(100)
       store.push_snapshot(corrupt_page, 'group1', Rack::MiniProfiler::Config.default)
 
       redis = store.send(:redis)
-      # reach to redis and shuffle the data so it becomes corrupted
-      # and snapshot fails to load
-      redis.hset(
-        store.send(:group_snapshot_hash_key, 'group1'),
-        corrupt_page[:id],
-        redis.hget(
-          store.send(:group_snapshot_hash_key, 'group1'),
-          corrupt_page[:id]
-        ).b.split('').shuffle.join
-      )
+      redis.hset(store.send(:group_snapshot_hash_key, 'group1'), corrupt_page[:id], '{}')
 
       loaded = store.load_snapshot(corrupt_page[:id], 'group1')
       expect(loaded).to eq(nil)

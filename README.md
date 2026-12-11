@@ -446,6 +446,7 @@ backtrace_remove                    | rails: `Rails.root`<br>Rack: `nil`        
 toggle_shortcut                     | Alt+P                                                   | Keyboard shortcut to toggle the mini_profiler's visibility. See [jquery.hotkeys](https://github.com/jeresig/jquery.hotkeys).
 start_hidden                        | `false`                                                 | `false` to make mini_profiler visible on page load.
 backtrace_threshold_ms              | `0`                                                     | Minimum SQL query elapsed time before a backtrace is recorded.
+default_backtrace_level             | `:normal`                                               | Backtrace collection when no `pp=*-backtrace` override is set: `:normal`, `:none` or `:full`.
 flamegraph_sample_rate              | `0.5`                                                   | How often to capture stack traces for flamegraphs in milliseconds.
 flamegraph_mode                     | `:wall`                                                 | The [StackProf mode](https://github.com/tmm1/stackprof#all-options) to pass to `StackProf.run`.
 flamegraph_ignore_gc                | `false`                                                 | Whether to ignore garbage collection frames in flamegraphs.

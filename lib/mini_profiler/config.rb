@@ -28,6 +28,7 @@ module Rack
           @user_provider          = Proc.new { |env| Rack::Request.new(env).ip }
           @authorization_mode     = :allow_all
           @backtrace_threshold_ms = 0
+          @default_backtrace_level = :normal # :normal, :none or :full
           @flamegraph_sample_rate = 0.5
           @flamegraph_mode = :wall
           @flamegraph_ignore_gc = false
@@ -71,6 +72,7 @@ module Rack
 
       attr_accessor :authorization_mode, :auto_inject, :backtrace_ignores,
         :backtrace_includes, :backtrace_remove, :backtrace_threshold_ms,
+        :default_backtrace_level,
         :base_url_path, :cookie_path, :disable_caching, :enabled,
         :flamegraph_sample_rate, :logger, :pre_authorize_cb, :skip_paths,
         :skip_schema_queries, :storage, :storage_failure, :storage_instance,

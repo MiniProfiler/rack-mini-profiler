@@ -19,21 +19,17 @@ module Rack
       end
 
       def save(page_struct)
-        redis.setex prefixed_id(page_struct[:id]), @expires_in_seconds, Marshal::dump(page_struct)
+        redis.setex prefixed_id(page_struct[:id]), @expires_in_seconds, page_struct.to_storage_json
       end
 
       def load(id)
         key = prefixed_id(id)
         raw = redis.get key
-        begin
-          # rubocop:disable Security/MarshalLoad
-          Marshal.load(raw) if raw
-          # rubocop:enable Security/MarshalLoad
-        rescue
-          # bad format, junk old data
-          redis.del key
-          nil
-        end
+        return if raw.nil?
+
+        page = TimerStruct::Page.from_storage_json(raw)
+        redis.del(key) unless page
+        page
       end
 
       def set_unviewed(user, id)
@@ -136,7 +132,7 @@ unviewed_ids: #{get_unviewed_ids(user)}
 
         per_group_limit = config.max_snapshots_per_group.to_s
         groups_limit = config.max_snapshot_groups.to_s
-        bytes = Marshal.dump(page_struct)
+        bytes = page_struct.to_storage_json
 
         lua = <<~LUA
           local group_zset_key = KEYS[1]
@@ -225,11 +221,12 @@ unviewed_ids: #{get_unviewed_ids(user)}
         snapshots = []
         corrupt_snapshots = []
         redis.hgetall(group_hash_key).each do |id, bytes|
-          # rubocop:disable Security/MarshalLoad
-          snapshots << Marshal.load(bytes)
-          # rubocop:enable Security/MarshalLoad
-        rescue
-          corrupt_snapshots << id
+          page = TimerStruct::Page.from_storage_json(bytes)
+          if page
+            snapshots << page
+          else
+            corrupt_snapshots << id
+          end
         end
         if corrupt_snapshots.size > 0
           cleanup_corrupt_snapshots(corrupt_snapshots, group_name)
@@ -240,15 +237,11 @@ unviewed_ids: #{get_unviewed_ids(user)}
       def load_snapshot(id, group_name)
         group_hash_key = group_snapshot_hash_key(group_name)
         bytes = redis.hget(group_hash_key, id)
-        return if !bytes
-        begin
-          # rubocop:disable Security/MarshalLoad
-          Marshal.load(bytes)
-          # rubocop:enable Security/MarshalLoad
-        rescue
-          cleanup_corrupt_snapshots([id], group_name)
-          nil
-        end
+        return if bytes.nil?
+
+        page = TimerStruct::Page.from_storage_json(bytes)
+        cleanup_corrupt_snapshots([id], group_name) unless page
+        page
       end
 
       private
@@ -267,7 +260,8 @@ unviewed_ids: #{get_unviewed_ids(user)}
       end
 
       def prefixed_id(id)
-        "#{@prefix}#{id}"
+        # Metadata keys all start with a dash after the store prefix.
+        "#{@prefix}:page:#{id}"
       end
 
       def redis
@@ -318,11 +312,10 @@ unviewed_ids: #{get_unviewed_ids(user)}
           local group_zset_key = KEYS[2]
           local overview_zset_key = KEYS[3]
           local group_name = ARGV[1]
-          for i, k in ipairs(ARGV) do
-            if k ~= group_name then
-              redis.call("HDEL", group_hash_key, k)
-              redis.call("ZREM", group_zset_key, k)
-            end
+          for i = 2, #ARGV do
+            local k = ARGV[i]
+            redis.call("HDEL", group_hash_key, k)
+            redis.call("ZREM", group_zset_key, k)
           end
           if redis.call("ZCARD", group_zset_key) == 0 then
             redis.call("ZREM", overview_zset_key, group_name)

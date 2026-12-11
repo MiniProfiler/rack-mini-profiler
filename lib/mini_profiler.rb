@@ -254,16 +254,15 @@ module Rack
       MiniProfiler.create_current(env, @config)
 
       if matches_action?('normal-backtrace', env)
-        client_settings.backtrace_level = ClientSettings::BACKTRACE_DEFAULT
+        client_settings.backtrace_level = ClientSettings::BACKTRACE_NORMAL
       elsif matches_action?('no-backtrace', env)
-        current.skip_backtrace = true
         client_settings.backtrace_level = ClientSettings::BACKTRACE_NONE
-      elsif matches_action?('full-backtrace', env) || client_settings.backtrace_full?
-        current.full_backtrace = true
+      elsif matches_action?('full-backtrace', env)
         client_settings.backtrace_level = ClientSettings::BACKTRACE_FULL
-      elsif client_settings.backtrace_none?
-        current.skip_backtrace = true
       end
+
+      current.skip_backtrace = true if client_settings.backtrace_none?
+      current.full_backtrace = true if client_settings.backtrace_full?
 
       flamegraph = nil
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [BREAKING CHANGE] Replace `Marshal` with JSON serialization in `FileStore`, `RedisStore`, and `MemcacheStore`. Previously stored profiler pages, snapshots, and auth tokens are not migrated and will be ignored/replaced. `FileStore` now writes atomically under SHA-256 hashed filenames (mode `0600`), `RedisStore` namespaces page keys under `-page-`, and custom `Dalli::Client` instances passed to `MemcacheStore` must be configured with `serializer: Rack::MiniProfiler::MemcacheStore::RawSerializer`.
+- [ADDED] `config.default_backtrace_level` (`:normal`, `:none` or `:full`) sets the backtrace level used when no `pp=*-backtrace` override is active. `pp=normal-backtrace` is now sticky when the default is not `:normal`.
 - [FIX] Profile PostgreSQL queries and prepared statements sent through `pg`’s asynchronous API. Time waits inside `pg` result reads and `Connection#block`; waits in pipeline mode are shown separately because a single wait can cover multiple statements.
 
 ## 5.0.2 - 2026-12-10

@@ -10,48 +10,89 @@ module Rack
       #     :has_many TimerStruct::Sql children
       #     :has_many TimerStruct::Custom children
       class Page < TimerStruct::Base
+        STORAGE_MAX_NESTING = 1000
+
         class << self
           def from_hash(hash)
-            hash = symbolize_hash(hash)
-            if hash.key?(:custom_timing_names)
-              hash[:custom_timing_names] = []
-            end
-            hash.delete(:started_formatted)
-            if hash.key?(:duration_milliseconds)
-              hash[:duration_milliseconds] = 0
-            end
-            page = self.allocate
-            page.instance_variable_set(:@attributes, hash)
-            page
+            attrs = restore_attributes(hash)
+            attrs[:custom_timing_names] = [] if attrs.key?(:custom_timing_names)
+            attrs.delete(:started_formatted)
+            attrs[:duration_milliseconds] = 0 if attrs.key?(:duration_milliseconds)
+            restore_page(attrs)
+          end
+
+          # Cached pages keep the timing tree as hashes, without the live timers' back-references.
+          def from_storage_json(raw)
+            return unless String === raw
+
+            raw = raw.dup.force_encoding(Encoding::UTF_8) unless raw.encoding == Encoding::UTF_8
+            return unless raw.valid_encoding?
+
+            hash = ::JSON.parse(raw, max_nesting: STORAGE_MAX_NESTING)
+            return unless storage_page?(hash)
+
+            restore_page(restore_attributes(hash))
+          rescue ::JSON::ParserError, EncodingError
+            nil
           end
 
           private
 
-          def symbolize_hash(hash)
-            new_hash = {}
-            hash.each do |k, v|
-              sym_k = String === k ? k.to_sym : k
-              if Hash === v
-                new_hash[sym_k] = symbolize_hash(v)
-              elsif Array === v
-                new_hash[sym_k] = symbolize_array(v)
-              else
-                new_hash[sym_k] = v
-              end
-            end
-            new_hash
+          def storage_page?(hash)
+            return false unless Hash === hash && String === hash['id'] && Integer === hash['started_at'] &&
+              Hash === hash['custom_timing_stats'] && Hash === hash['root']
+
+            path = hash['request_path']
+            return false unless path.nil? || String === path
+            return false if path.nil? && hash['flamegraph']
+
+            duration = hash['root']['duration_milliseconds']
+            Integer === duration || (Float === duration && duration.finite?)
           end
 
-          def symbolize_array(array)
-            array.map do |item|
-              if Array === item
-                symbolize_array(item)
-              elsif Hash === item
-                symbolize_hash(item)
-              else
-                item
+          def restore_page(attrs)
+            page = allocate
+            page.instance_variable_set(:@attributes, attrs)
+            page
+          end
+
+          def restore_attributes(hash)
+            attrs = symbolize_keys(hash)
+            attrs[:root] = restore_request(attrs[:root]) if Hash === attrs[:root]
+            attrs[:client_timings] = symbolize_keys(attrs[:client_timings]) if Hash === attrs[:client_timings]
+            restore_timing_stats(attrs)
+            attrs
+          end
+
+          def restore_request(hash)
+            return hash unless Hash === hash
+
+            request = symbolize_keys(hash)
+            if Array === request[:children]
+              request[:children] = request[:children].map { |child| restore_request(child) }
+            end
+            if Array === request[:sql_timings]
+              request[:sql_timings] = request[:sql_timings].map { |timing| symbolize_keys(timing) }
+            end
+            if Hash === request[:custom_timings]
+              request[:custom_timings] = request[:custom_timings].transform_values do |timings|
+                Array === timings ? timings.map { |timing| symbolize_keys(timing) } : timings
               end
             end
+            restore_timing_stats(request)
+            request
+          end
+
+          def restore_timing_stats(attrs)
+            if Hash === attrs[:custom_timing_stats]
+              attrs[:custom_timing_stats] = attrs[:custom_timing_stats].transform_values { |stats| symbolize_keys(stats) }
+            end
+          end
+
+          def symbolize_keys(hash)
+            return hash unless Hash === hash
+
+            hash.transform_keys { |key| String === key ? key.to_sym : key }
           end
         end
 
@@ -121,12 +162,20 @@ module Rack
           @attributes[:root]
         end
 
+        def to_storage_json
+          attrs = storage_value(@attributes, {}.compare_by_identity)
+          root = attrs['root']
+          root['duration_milliseconds'] = 0 unless Numeric === root['duration_milliseconds']
+          attrs['request_path'] = '' if attrs['flamegraph'] && attrs['request_path'].nil?
+          ::JSON.generate(attrs, max_nesting: STORAGE_MAX_NESTING)
+        end
+
         def attributes_to_serialize
           @attributes.keys - [:flamegraph]
         end
 
         def to_json(*a)
-          ::JSON.generate(@attributes.slice(*attributes_to_serialize).merge(extra_json))
+          ::JSON.generate(@attributes.slice(*attributes_to_serialize).merge(extra_json), max_nesting: STORAGE_MAX_NESTING)
         end
 
         def as_json(options = nil)
@@ -139,6 +188,61 @@ module Rack
             duration_milliseconds: @attributes[:root][:duration_milliseconds],
             custom_timing_names: @attributes[:custom_timing_stats].keys.sort
           }
+        end
+
+        private
+
+        def storage_value(value, ancestors)
+          case value
+          when TimerStruct::Base, Hash, Array
+            storage_container(value, ancestors)
+          when Integer, TrueClass, FalseClass, NilClass
+            value
+          when Numeric
+            storage_number(value)
+          else
+            storage_string(value.to_s)
+          end
+        end
+
+        def storage_container(value, ancestors)
+          return if ancestors.key?(value)
+
+          ancestors[value] = true
+          begin
+            case value
+            when TimerStruct::Base
+              storage_value(value.attributes, ancestors)
+            when Hash
+              value.each_with_object({}) do |(key, item), hash|
+                hash[storage_string(key.to_s)] = storage_value(item, ancestors)
+              end
+            when Array
+              value.map { |item| storage_value(item, ancestors) }
+            end
+          ensure
+            ancestors.delete(value)
+          end
+        end
+
+        def storage_number(value)
+          number = value.to_f
+          number if number.finite?
+        rescue RangeError
+          nil
+        end
+
+        def storage_string(string)
+          if string.encoding == Encoding::UTF_8
+            return string.valid_encoding? ? string : string.scrub
+          end
+          if string.encoding == Encoding::BINARY
+            return string.dup.force_encoding(Encoding::UTF_8).scrub
+          end
+
+          string.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+        rescue Encoding::ConverterNotFoundError
+          string.dup.force_encoding(Encoding::UTF_8).scrub
         end
       end
     end
