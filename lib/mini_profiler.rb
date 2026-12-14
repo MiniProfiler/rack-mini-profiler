@@ -136,6 +136,14 @@ module Rack
         @config.storage_instance = @config.storage.new(@config.storage_options)
       end
       @storage = @config.storage_instance
+      @can_list_snapshots = (store_implements?(:snapshots_overview) || store_implements?(:fetch_snapshots_overview)) &&
+                            (store_implements?(:snapshots_group) || store_implements?(:fetch_snapshots_group))
+      @can_load_snapshot = store_implements?(:load_snapshot)
+      @can_sample_snapshots = store_implements?(:should_take_snapshot?) &&
+                              (store_implements?(:push_snapshot) || MiniProfiler.snapshots_transporter?)
+      if @config.snapshot_every_n_requests > 0 && !@can_sample_snapshots
+        warn "Rack::MiniProfiler: #{@storage.class} does not support snapshot sampling. Use MemoryStore or RedisStore."
+      end
     end
 
     def user(env)
@@ -686,8 +694,13 @@ module Rack
       nil
     end
 
+    # AbstractStore declares optional snapshot methods that raise NotImplementedError.
+    def store_implements?(name)
+      @storage.respond_to?(name) && @storage.method(name).owner != AbstractStore
+    end
+
     def take_snapshot?(path)
-      @config.snapshot_every_n_requests > 0 &&
+      @can_sample_snapshots && @config.snapshot_every_n_requests > 0 &&
       !path.start_with?(@config.base_url_path) &&
       @storage.should_take_snapshot?(@config.snapshot_every_n_requests)
     end

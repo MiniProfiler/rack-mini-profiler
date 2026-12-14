@@ -280,6 +280,15 @@ test('shared frames expand independently and copying a folded trace includes eve
   assert.equal(window.getSelection().toString(), traces[1]);
 });
 
+test('the snapshots link respects storage support and defaults to visible for older scripts', async t => {
+  for (const settings of [{}, { snapshotsSupported: 'true' }, { snapshotsSupported: 'false' }]) {
+    const { document } = await loadProfiler(t, { page: makePage(), settings });
+    const link = document.querySelector('.profiler-snapshots-page-link');
+    assert.equal(!!link, settings.snapshotsSupported !== 'false');
+    assert.ok(document.querySelector('.profiler-share-profiler-results'));
+  }
+});
+
 test('snapshot groups link to their server-provided URLs and display names literally', async t => {
   const url = '/mini-profiler-resources/snapshots?group_name=x';
   const snapshots = { page: 'overview', list: [

@@ -26,6 +26,7 @@ export function readOptions({ dataset: data }) {
     startHidden,
     collapseResults: data.collapseResults === 'true',
     htmlContainer: data.htmlContainer || 'body',
+    snapshotsSupported: data.snapshotsSupported !== 'false',
     hiddenCustomFields: (data.hiddenCustomFields || '').toLowerCase().split(','),
     hotwireTurboDriveSupport: data.turboPermanent === 'true',
   };

@@ -53,7 +53,11 @@ module Rack
         true
       end
 
+      SNAPSHOTS_UNAVAILABLE = 'This storage backend does not support snapshots. Use MemoryStore or RedisStore.'
+
       def serve_snapshot(env)
+        return text_result(SNAPSHOTS_UNAVAILABLE, status: 404) unless @can_list_snapshots
+
         MiniProfiler.authorize_request
         status = 200
         headers = { 'content-type' => 'text/html' }
@@ -201,6 +205,8 @@ module Rack
 
         id = ids.first
         group = groups.first
+        return agent_error(404, SNAPSHOTS_UNAVAILABLE) if group && !@can_load_snapshot
+
         begin
           page = group ? @storage.load_snapshot(id, group) : @storage.load(id)
         rescue => e
@@ -253,6 +259,7 @@ module Rack
         group_name  = request.params['group']
         is_snapshot = group_name && group_name.size > 0
         if is_snapshot
+          return text_result(SNAPSHOTS_UNAVAILABLE, status: 404) unless @can_load_snapshot
           page_struct = @storage.load_snapshot(id, group_name)
         else
           page_struct = @storage.load(id)

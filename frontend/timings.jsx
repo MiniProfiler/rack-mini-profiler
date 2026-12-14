@@ -11,16 +11,17 @@ function timingLabel(name) {
   return name.toLowerCase() === 'redis' ? 'Redis' : name;
 }
 
-function ActionLinks({ page, path, group }) {
+function ActionLinks({ page, options }) {
+  const { path, snapshotGroup, snapshotsSupported } = options;
   const id = encodeURIComponent(page.id);
   return (
     <>
-      <a class="profiler-snapshots-page-link" href={`${path}snapshots`}>snapshots</a>
+      {snapshotsSupported && <a class="profiler-snapshots-page-link" href={`${path}snapshots`}>snapshots</a>}
       {page.has_flamegraph && (
         <a href={`${path}flamegraph?id=${id}`} class="profiler-show-flamegraph" target="_blank">flamegraph</a>
       )}
       <a href={`${path}results?id=${id}`} class="profiler-share-profiler-results" target="_blank">share</a>
-      <More page={page} path={path} group={group} />
+      <More page={page} path={path} group={snapshotGroup} />
     </>
   );
 }
@@ -267,7 +268,7 @@ export function TimingDetails({ page, options, onShowQueries }) {
             {showTrivial ? 'hide' : 'show'} trivial
           </button>
         )}
-        <ActionLinks page={page} path={options.path} group={options.snapshotGroup} />
+        <ActionLinks page={page} options={options} />
       </div>
     </>
   );

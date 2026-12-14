@@ -2,6 +2,7 @@
 
 require 'rack'
 require 'rack/test'
+require 'tmpdir'
 
 describe Rack::MiniProfiler do
   include Rack::Test::Methods
@@ -790,7 +791,47 @@ describe Rack::MiniProfiler do
     end
   end
 
+  context 'without snapshot storage' do
+    before do
+      @tmp_path = Dir.mktmpdir
+      Rack::MiniProfiler.config.storage = Rack::MiniProfiler::FileStore
+      Rack::MiniProfiler.config.storage_options = { path: @tmp_path }
+    end
+
+    after { FileUtils.remove_entry(@tmp_path) }
+
+    it 'disables the snapshots link without affecting normal results' do
+      get '/html'
+      expect(last_response.body).to include('data-snapshots-supported="false"')
+      id = last_response.headers['X-MiniProfiler-Ids'].split(',').first
+      get '/mini-profiler-resources/results', id: id
+      expect(last_response).to be_ok
+      expect(last_response.body).to include('data-snapshots-supported="false"')
+    end
+
+    it 'explains unsupported snapshot listings and grouped result requests' do
+      %w[snapshots snapshots?group_name=books results?id=a&group=books results?id=a&group=books&format=md].each do |path|
+        get "/mini-profiler-resources/#{path}"
+        expect(last_response.status).to eq(404)
+        expect(last_response.body).to include('MemoryStore', 'RedisStore')
+      end
+    end
+
+    it 'warns when sampling is configured and passes through eligible requests' do
+      Rack::MiniProfiler.config.snapshot_every_n_requests = 1
+      Rack::MiniProfiler.config.authorization_mode = :allow_authorized
+      expect { get '/html' }.to output(/FileStore.*snapshot/i).to_stderr
+      expect(last_response).to be_ok
+      expect(last_response.body).not_to include('mini-profiler-resources')
+    end
+  end
+
   context 'snapshots page' do
+    it 'enables the snapshots link for stores that support it' do
+      get '/html'
+      expect(last_response.body).to include('data-snapshots-supported="true"')
+    end
+
     it 'allows only authorized users to access it' do
       base_url = Rack::MiniProfiler.config.base_url_path
       Rack::MiniProfiler.config.authorization_mode = :allow_authorized

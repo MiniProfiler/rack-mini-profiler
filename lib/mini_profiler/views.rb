@@ -72,6 +72,7 @@ module Rack
          startHidden: @config.start_hidden,
          collapseResults: @config.collapse_results,
          htmlContainer: @config.html_container,
+         snapshotsSupported: @can_list_snapshots,
          hiddenCustomFields: @config.snapshot_hidden_custom_fields.join(','),
          cspNonce: get_csp_nonce(env, response_headers),
          hotwireTurboDriveSupport: @config.enable_hotwire_turbo_drive_support,
