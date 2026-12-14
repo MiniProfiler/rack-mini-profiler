@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 module Rack
   class MiniProfiler
-    ASSET_VERSION = '58c4241e4bd8f3ef22e0079508688d7e'
+    ASSET_VERSION = '46b3388059c45982de2092341cdd7ae5'
   end
 end

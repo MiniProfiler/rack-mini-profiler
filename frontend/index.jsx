@@ -123,7 +123,9 @@ function mount(signal) {
     if (options.startHidden) container.style.display = 'none';
     attachContainer();
     render(<Profiler ref={profiler} options={options} container={container} />, container);
-    document.addEventListener('keyup', event => {
+    // Match while the modifier is still pressed, regardless of key release order.
+    document.addEventListener('keydown', event => {
+      if (event.repeat) return;
       if (matchesShortcut(event, options.toggleShortcut) && !container.querySelector('.profiler-more[open]')) {
         toggleVisibility(container);
       }

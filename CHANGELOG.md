@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [FIX] Toggle the badge on keydown so Alt+P (Option+P on macOS) works regardless of key release order. [#476](https://github.com/MiniProfiler/rack-mini-profiler/issues/476)
 - [FIX] Preserve `false` and `nil` SQL bind values instead of displaying the parameter name when `max_sql_param_length` is positive. [#171](https://github.com/MiniProfiler/rack-mini-profiler/issues/171)
 - [ADDED] Expand consecutive repeated timings, reveal SQL hidden in trivial steps, and jump from possible N+1 warnings to the matching queries.
 - [ADDED] Show logical DB and Redis round trips separately from statement and command counts in timing details and agent reports. Count PostgreSQL pipeline batches and support opt-in redis-client middleware.

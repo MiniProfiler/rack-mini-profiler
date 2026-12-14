@@ -36,7 +36,11 @@ async function popup(t, settings, setup) {
     setup?.(window);
   } });
   const find = selector => window.document.querySelector(selector);
-  const key = (key, modifiers) => window.document.dispatchEvent(new window.KeyboardEvent('keyup', { key, ...modifiers }));
+  const key = (key, modifiers) => {
+    for (const type of ['keydown', 'keyup']) {
+      window.document.dispatchEvent(new window.KeyboardEvent(type, { key, ...modifiers }));
+    }
+  };
   const click = async selector => {
     const button = find(selector);
     button.focus();
@@ -542,13 +546,30 @@ test('route changes discard queued ids before load but preserve downloads starte
   assert.deepEqual([...api.fetchingIds], []);
 });
 
+test('Option+P toggles once even when Option is released before P', async t => {
+  const { window, find, key } = await popup(t, {});
+  const container = find('.profiler-results');
+  const optionP = { key: 'π', code: 'KeyP', altKey: true };
+  const dispatch = (type, init) => window.document.dispatchEvent(new window.KeyboardEvent(type, init));
+
+  dispatch('keydown', optionP);
+  assert.equal(container.style.display, 'none');
+  dispatch('keydown', { ...optionP, repeat: true });
+  dispatch('keyup', { key: 'Alt', code: 'AltLeft' });
+  dispatch('keyup', { key: 'p', code: 'KeyP' });
+  assert.equal(container.style.display, 'none');
+
+  key('π', { code: 'KeyP', altKey: true });
+  assert.equal(container.style.display, '');
+});
+
 test('shortcut honors stored visibility, modifier order and typing in host forms', async t => {
   const { window, find, key } = await popup(t, { toggleShortcut: 'Ctrl + Alt + P', startHidden: 'true' }, w => {
     w.sessionStorage.setItem('rack-mini-profiler-start-hidden', 'false');
   });
   const modifiers = { ctrlKey: true, altKey: true };
   const input = window.document.body.appendChild(window.document.createElement('input'));
-  input.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'p', bubbles: true, ...modifiers }));
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'p', bubbles: true, ...modifiers }));
   assert.equal(find('.profiler-results').style.display, '');
   key('p', modifiers);
   assert.equal(find('.profiler-results').style.display, 'none');
