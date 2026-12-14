@@ -53,6 +53,10 @@ module Rack
           nil
         end
 
+        def exist?(key)
+          ::File.file?(path(key))
+        end
+
         private
 
         def path(key)
@@ -184,7 +188,7 @@ module Rack
 
       def unviewed_ids(user)
         ids = @user_view_cache[user]
-        ids.grep(String) if Array === ids
+        ids.select { |id| String === id && @timer_struct_cache.exist?(id) } if Array === ids
       end
 
       def delete_expired_files(files, prefix, cutoff)

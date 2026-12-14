@@ -36,7 +36,7 @@ module Rack
           require 'dalli' unless defined?(Dalli::Client)
           @client = Dalli::Client.new(nil, serializer: RawSerializer, compress: false)
         end
-        @expires_in_seconds = args[:expires_in] || EXPIRES_IN_SECONDS
+        @expires_in_seconds = (args[:expires_in] || EXPIRES_IN_SECONDS).to_i
       end
 
       def alive?
@@ -57,19 +57,27 @@ module Rack
       end
 
       def set_unviewed(user, id)
-        update_unviewed(user) { |ids| ids | [id] }
+        update_unviewed(user) do |entries, expiry|
+          entries[id] ||= expiry if String === id
+          entries
+        end
       end
 
       def set_viewed(user, id)
-        update_unviewed(user) { |ids| ids - [id] }
+        update_unviewed(user) do |entries|
+          entries.delete(id)
+          entries
+        end
       end
 
       def set_all_unviewed(user, ids)
-        @client.set(unviewed_key(user), ::JSON.generate(ids), @expires_in_seconds, raw: true)
+        update_unviewed(user) do |entries, expiry|
+          ids.grep(String).to_h { |id| [id, entries.fetch(id, expiry)] }
+        end
       end
 
       def get_unviewed_ids(user)
-        parse_array(@client.get(unviewed_key(user))).grep(String)
+        live_entries(unviewed_entries(@client.get(unviewed_key(user)))).keys
       end
 
       def flush_tokens
@@ -115,27 +123,57 @@ module Rack
         "#{@prefix}-#{user}-v"
       end
 
+      # Updating a user's list renews its TTL, but not the individual pages.
+      # Keep each deadline across CAS retries and list truncation.
       def update_unviewed(user)
         key = unviewed_key(user)
+        expiry = entry_expiry
         MAX_RETRIES.times do
           updated = @client.cas(key, @expires_in_seconds, raw: true) do |raw|
-            ids = parse_array(raw).grep(String)
-            ::JSON.generate(yield(ids))
+            entries = yield(unviewed_entries(raw), expiry)
+            ::JSON.generate(live_entries(entries))
           end
-          break if updated || @client.add(key, ::JSON.generate(yield([])), @expires_in_seconds, raw: true)
+          break if updated || @client.add(key, ::JSON.generate(yield({}, expiry)), @expires_in_seconds, raw: true)
         end
       end
 
-      def parse_array(raw)
-        return [] unless String === raw
+      def entry_expiry
+        @expires_in_seconds == 0 ? 0 : wall_time + @expires_in_seconds
+      end
+
+      def unviewed_entries(raw)
+        values = parse_json(raw)
+        case values
+        when Hash
+          values
+        when Array
+          # Older lists contained only IDs, with no individual deadlines.
+          expiry = entry_expiry
+          values.grep(String).to_h { |id| [id, expiry] }
+        else
+          {}
+        end
+      end
+
+      def live_entries(entries)
+        now = wall_time
+        entries.keep_if { |_id, expiry| Numeric === expiry && (expiry == 0 || expiry > now) }
+      end
+
+      def parse_json(raw)
+        return unless String === raw
 
         raw = raw.dup.force_encoding(Encoding::UTF_8) unless raw.encoding == Encoding::UTF_8
-        return [] unless raw.valid_encoding?
+        return unless raw.valid_encoding?
 
-        values = ::JSON.parse(raw)
-        Array === values ? values : []
+        ::JSON.parse(raw)
       rescue ::JSON::ParserError
-        []
+        nil
+      end
+
+      def parse_array(raw)
+        values = parse_json(raw)
+        Array === values ? values : []
       end
     end
   end

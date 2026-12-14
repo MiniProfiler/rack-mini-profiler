@@ -137,12 +137,12 @@ describe Rack::MiniProfiler::MemcacheStore do
     expect(store.get_unviewed_ids('alice')).to eq(%w[id1 id2])
 
     store.set_viewed('alice', 'id1')
-    expect(JSON.parse(client.get(user_key))).to eq(['id2'])
+    expect(JSON.parse(client.get(user_key)).keys).to eq(['id2'])
 
     store.set_all_unviewed('alice', %w[id3 id4])
     expect(store.get_unviewed_ids('alice')).to eq(%w[id3 id4])
     store.set_all_unviewed('alice', [])
-    expect(client.get(user_key)).to eq('[]')
+    expect(client.get(user_key)).to eq('{}')
   end
 
   it 're-creates the list with the new ID if the key is evicted during CAS' do
@@ -153,7 +153,7 @@ describe Rack::MiniProfiler::MemcacheStore do
     end
 
     store.set_unviewed('alice', 'new-id')
-    expect(JSON.parse(client.get(user_key))).to eq(['new-id'])
+    expect(JSON.parse(client.get(user_key)).keys).to eq(['new-id'])
   end
 
   it 'retries a CAS conflict without losing concurrently added IDs' do
@@ -174,12 +174,35 @@ describe Rack::MiniProfiler::MemcacheStore do
   end
 
   it 'recovers malformed unviewed data in both reads and compare-and-set updates' do
-    [['old-id'], '{', '{}', 'null', "[\"\xFF\"]".b].each do |raw|
+    [['old-id'], '{', '{}', 'null', '{"bad":"nope","nil":null}', "[\"\xFF\"]".b].each do |raw|
       client.data[user_key] = raw
       expect(store.get_unviewed_ids('alice')).to eq([])
       store.set_unviewed('alice', 'new-id')
       expect(store.get_unviewed_ids('alice')).to eq(['new-id'])
     end
+  end
+
+  it 'preserves individual expiry times when refreshing and truncating the list' do
+    store = described_class.new(client: client, expires_in: 5)
+    allow(store).to receive(:wall_time).and_return(100)
+    store.set_unviewed('alice', 'old')
+    store.set_unviewed('alice', 'dropped')
+
+    allow(store).to receive(:wall_time).and_return(103)
+    store.set_unviewed('alice', 'fresh')
+    store.set_all_unviewed('alice', %w[fresh old])
+    expect(store.get_unviewed_ids('alice')).to eq(%w[fresh old])
+
+    allow(store).to receive(:wall_time).and_return(105)
+    expect(client).to receive(:get).with(user_key).once.and_call_original
+    expect(store.get_unviewed_ids('alice')).to eq(['fresh'])
+  end
+
+  it 'keeps unviewed IDs indefinitely when expires_in is 0' do
+    store = described_class.new(client: client, expires_in: 0)
+    store.set_unviewed('alice', 'id1')
+    allow(store).to receive(:wall_time).and_return(Time.now.to_f + 1_000_000)
+    expect(store.get_unviewed_ids('alice')).to eq(['id1'])
   end
 
   it 'stores token records as JSON, rotates valid old tokens, and deletes the record on flush' do

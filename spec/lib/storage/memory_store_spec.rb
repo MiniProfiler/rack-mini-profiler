@@ -61,6 +61,19 @@ describe Rack::MiniProfiler::MemoryStore do
       page_struct = @fast_expiring_store.load("XYZ")
       expect(page_struct).to eq(nil)
     end
+
+    it 'removes expired IDs from all queues without reordering fresh timings' do
+      store = @fast_expiring_store
+      store.save(id: 'old', started: 1000)
+      store.save(id: 'one', started: 2500)
+      store.save(id: 'two', started: 2600)
+      store.set_all_unviewed('alice', %w[two old one].freeze)
+      store.set_unviewed('bob', 'old')
+
+      clock_travel(3) { store.cleanup_cache }
+      expect(store.get_unviewed_ids('alice')).to eq(%w[two one])
+      expect(store.get_unviewed_ids('bob')).to be_empty
+    end
   end
 
   describe 'allowed_tokens' do

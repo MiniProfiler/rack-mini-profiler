@@ -301,11 +301,12 @@ describe Rack::MiniProfiler do
       expect(calls).to be_empty
     end
 
-    it 'returns 404 without removing an expired ID from the browser queue' do
+    it 'returns 404 for an expired report without marking it viewed' do
       page = storage.load(id)
       clock_travel(Process.clock_gettime(Process::CLOCK_MONOTONIC) + 86_401) { storage.cleanup_cache }
+      expect(storage.get_unviewed_ids(page[:user])).to be_empty
+      expect(storage).not_to receive(:set_viewed)
       expect_report(request("#{url}&format=md"), 404)
-      expect(storage.get_unviewed_ids(page[:user])).to eq([id])
       expect(calls.size).to eq(1)
     end
 

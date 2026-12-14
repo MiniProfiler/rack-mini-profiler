@@ -210,13 +210,23 @@ describe Rack::MiniProfiler::FileStore do
         expect(@store.get_unviewed_ids(user)).to eq([id])
       end
 
+      def store_page(id)
+        page = Rack::MiniProfiler::TimerStruct::Page.new({})
+        page[:id] = id
+        @store.save(page)
+      end
+
       it 'can list unviewed items for a user' do
+        store_page('XYZ')
+        store_page('ABC')
         @store.set_unviewed('a', 'XYZ')
         @store.set_unviewed('a', 'ABC')
         expect(@store.get_unviewed_ids('a').sort.to_a).to eq(['XYZ', 'ABC'].sort.to_a)
       end
 
       it 'filters non-string elements when reading or updating saved unviewed IDs' do
+        store_page('XYZ')
+        store_page('ABC')
         cache = @store.instance_variable_get(:@user_view_cache)
         cache['a'] = ['XYZ', nil, 42, {}]
         expect(@store.get_unviewed_ids('a')).to eq(['XYZ'])
@@ -230,6 +240,7 @@ describe Rack::MiniProfiler::FileStore do
       end
 
       it 'can set all unviewed items for a user' do
+        %w[XYZ ABC 111 222].each { |id| store_page(id) }
         @store.set_unviewed('a', 'XYZ')
         @store.set_unviewed('a', 'ABC')
         @store.set_all_unviewed('a', %w(111 222))
@@ -238,10 +249,24 @@ describe Rack::MiniProfiler::FileStore do
       end
 
       it 'can set an item to viewed once it is unviewed' do
+        store_page('XYZ')
+        store_page('ABC')
         @store.set_unviewed('a', 'XYZ')
         @store.set_unviewed('a', 'ABC')
         @store.set_viewed('a', 'XYZ')
         expect(@store.get_unviewed_ids('a')).to eq(['ABC'])
+      end
+
+      it 'omits expired timings even when the unviewed list is still fresh' do
+        store_page('old')
+        @store.set_unviewed('alice', 'old')
+        past = Time.now - described_class::EXPIRES_IN_SECONDS - 1
+        File.utime(past, past, Dir.glob(File.join(@path, 'mp_timers_*')).first)
+        store_page('fresh')
+        @store.set_unviewed('alice', 'fresh')
+
+        @store.cleanup_cache
+        expect(@store.get_unviewed_ids('alice')).to eq(['fresh'])
       end
 
     end

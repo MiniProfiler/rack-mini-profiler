@@ -112,13 +112,13 @@ module Rack
 
       def set_all_unviewed(user, ids)
         @user_view_lock.synchronize {
-          @user_view_cache[user] = ids
+          @user_view_cache[user] = ids.dup
         }
       end
 
       def get_unviewed_ids(user)
         @user_view_lock.synchronize {
-          @user_view_cache[user]
+          @user_view_cache[user]&.dup || []
         }
       end
 
@@ -126,6 +126,12 @@ module Rack
         expire_older_than = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - @expires_in_seconds) * 1000).to_i
         @timer_struct_lock.synchronize {
           @timer_struct_cache.delete_if { |k, v| v[:started] < expire_older_than }
+          @user_view_lock.synchronize {
+            @user_view_cache.delete_if do |_user, ids|
+              ids.keep_if { |id| @timer_struct_cache.key?(id) }
+              ids.empty?
+            end
+          }
         }
       end
 
