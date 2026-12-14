@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [FIX] Include the application mount in `X-MiniProfiler-Flamegraph-Path` and return the header for saved async flamegraphs on redirects and errors. [#220](https://github.com/MiniProfiler/rack-mini-profiler/issues/220)
 - [ADDED] Open a saved API request's interactive profile via `X-MiniProfiler-Results-Path`, or use `?pp=results` to return the HTML profile instead of the app response. [#377](https://github.com/MiniProfiler/rack-mini-profiler/issues/377)
 - [ADDED] Receive a timing summary for each completed application profile with `config.on_profile_complete`. [#392](https://github.com/MiniProfiler/rack-mini-profiler/issues/392)
 - [FIX] Honor `authorize_request` in `ActionController::Live` actions before the response commits. [#433](https://github.com/MiniProfiler/rack-mini-profiler/issues/433)

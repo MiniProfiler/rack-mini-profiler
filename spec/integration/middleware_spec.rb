@@ -306,6 +306,86 @@ describe Rack::MiniProfiler do
 
   end
 
+  describe 'async flamegraph headers' do
+    before do
+      described_class.config.base_url_path = '/tools/mp'
+      stub_const('StackProf', Module.new do
+        def self.run(**)
+          yield
+          { samples: 1, frames: {} }
+        end
+      end)
+    end
+
+    let(:profiler) do
+      described_class.new(lambda do |env|
+        status = { '/create' => 201, '/redirect' => 302, '/error' => 422 }.fetch(env['PATH_INFO'])
+        env['SCRIPT_NAME'] = '/engine' # A downstream router can change the mount.
+        headers = { Rack::CONTENT_TYPE => 'text/html' }
+        headers['location'] = '/next' if status == 302
+        [status, headers, [+'<body>original</body>']]
+      end)
+    end
+    let(:request) { Rack::MockRequest.new(Rack::URLMap.new('/app' => profiler)) }
+    let(:capture) { { 'HTTP_X_RACK_MINI_PROFILER' => 'async-flamegraph' } }
+
+    it 'links to the saved graph under the original mount and configured base path' do
+      response = request.post('/app/create', capture)
+      id = response['X-MiniProfiler-Ids'].split(',').first
+      path = response['X-MiniProfiler-Flamegraph-Path']
+      expect(path).to eq("/app/tools/mp/flamegraph?id=#{id}")
+      expect(request.get(path).body).to include('/app/tools/mp/speedscope/')
+    end
+
+    it 'preserves @ and + in the mount and base path for both saved links' do
+      described_class.config.base_url_path = '/tools/mp+v2'
+      mounted = Rack::MockRequest.new(Rack::URLMap.new('/@team' => profiler))
+      response = mounted.post('/@team/create', capture)
+      expect(response.status).to eq(201)
+      id = response['X-MiniProfiler-Ids'].split(',').first
+      %w[flamegraph results].each do |endpoint|
+        path = response["x-miniprofiler-#{endpoint}-path"]
+        expect(path).to eq("/@team/tools/mp+v2/#{endpoint}?id=#{id}")
+        expect(mounted.get(path).status).to eq(200)
+      end
+    end
+
+    it 'keeps the graph accessible on redirects and errors without injecting the badge' do
+      { '/app/redirect' => 302, '/app/error' => 422 }.each do |url, status|
+        response = request.post(url, capture)
+        expect(response.status).to eq(status)
+        expect(response['location']).to eq('/next') if status == 302
+        expect(response.body).to eq('<body>original</body>')
+        expect(response['X-MiniProfiler-Ids']).to be_nil
+        path = response['X-MiniProfiler-Flamegraph-Path']
+        expect(path).to eq(response['X-MiniProfiler-Results-Path'].sub('/results?', '/flamegraph?'))
+        expect(request.get(path).body).to include('var graph = {')
+      end
+    end
+
+    it 'omits the header for ordinary requests and unsafe mounts without disabling profiling' do
+      ordinary = request.post('/app/create')
+      expect(ordinary.status).to eq(201)
+      expect(ordinary['X-MiniProfiler-Ids']).not_to be_nil
+      expect(ordinary['X-MiniProfiler-Flamegraph-Path']).to be_nil
+
+      ['//other.host', '/bad?mount', '/bad#mount', '/bad\\mount', "/bad\r\nmount", '/' + 'x' * 2048].each do |mount|
+        response = request.post('/app/create', capture.merge('SCRIPT_NAME' => mount))
+        expect(response.status).to eq(201)
+        expect(response['X-MiniProfiler-Ids']).not_to be_nil
+        expect(response['X-MiniProfiler-Flamegraph-Path']).to be_nil
+        expect(response['X-MiniProfiler-Results-Path']).to be_nil
+      end
+    end
+
+    it 'does not advertise a flamegraph when saving fails' do
+      expect(profiler.config.storage_instance).to receive(:save).and_raise('storage unavailable')
+      response = request.post('/app/create', capture)
+      expect(response.status).to eq(201)
+      expect(response['X-MiniProfiler-Flamegraph-Path']).to be_nil
+    end
+  end
+
   context 'flamegraph with CSP nonce' do
     class CSPMiddleware
       def initialize(app)

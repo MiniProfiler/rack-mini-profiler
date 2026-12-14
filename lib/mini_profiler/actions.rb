@@ -222,16 +222,20 @@ module Rack
         [200, AGENT_HEADERS.merge(Rack::CONTENT_TYPE => 'application/json'), [page.to_json]]
       end
 
-      def result_path(env, id, group = nil, format = nil)
+      def resource_path(env, endpoint, query)
         mount = env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME'].to_s.sub(%r{/+\z}, '')
-        path = "#{mount}/#{config.base_url_path.delete_prefix('/')}results"
-        return unless path.ascii_only? && path.match?(%r{\A/(?!/)[A-Za-z0-9._~%/-]+\z})
+        path = "#{mount}/#{config.base_url_path.delete_prefix('/')}#{endpoint}"
+        return unless path.ascii_only? && path.match?(%r{\A/(?!/)[A-Za-z0-9._~%@+/-]+\z})
 
+        "#{path}?#{URI.encode_www_form(query)}"
+      end
+
+      def result_path(env, id, group = nil, format = nil)
         query = { id: id }
         query[:format] = format if format
         query[:detail] = 'high' if format == 'md'
         query[:group] = group if group
-        "#{path}?#{URI.encode_www_form(query)}"
+        resource_path(env, 'results', query)
       end
 
       def html_report(env, page)

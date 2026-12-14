@@ -483,13 +483,14 @@ module Rack
       end
 
       add_results_path(env, headers, current.page_struct[:id])
+      if current.page_struct[:has_flamegraph]
+        add_path_header(headers, 'x-miniprofiler-flamegraph-path', flamegraph_path(env))
+      end
+
       # Redirects and errors have stored profiles, but never get the badge.
       return if status >= 300
 
-      if headers.is_a? Hash
-        headers['x-miniprofiler-ids'] = ids_comma_separated(env)
-        headers['x-miniprofiler-flamegraph-path'] = flamegraph_path(env) if current.page_struct[:has_flamegraph]
-      end
+      headers['x-miniprofiler-ids'] = ids_comma_separated(env) if headers.is_a?(Hash)
 
       if current.inject_js && content_type =~ /text\/html/
         # Inserting bytes into an already transfer-encoded body would invalidate
@@ -670,7 +671,7 @@ module Rack
     end
 
     def flamegraph_path(env)
-      @config.base_url_path + 'flamegraph?id=' + current.page_struct[:id]
+      resource_path(env, 'flamegraph', id: current.page_struct[:id])
     end
 
     # cancels automatic injection of profile script for the current page
@@ -742,8 +743,11 @@ module Rack
     end
 
     def add_results_path(env, headers, id)
-      path = result_path(env, id)
-      headers['x-miniprofiler-results-path'] = path if path && path.bytesize <= 2048
+      add_path_header(headers, 'x-miniprofiler-results-path', result_path(env, id))
+    end
+
+    def add_path_header(headers, name, path)
+      headers[name] = path if path && path.bytesize <= 2048
     end
 
     def rails_route_from_path(path, method)
