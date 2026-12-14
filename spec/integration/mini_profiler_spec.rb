@@ -805,6 +805,20 @@ describe Rack::MiniProfiler do
       expect(last_response.body).to include('id="snapshots-data"')
     end
 
+    it 'explains the sampling configuration without exposing transport credentials' do
+      config = Rack::MiniProfiler.config
+      config.snapshot_every_n_requests = 1
+      get '/html'
+      get "#{config.base_url_path}snapshots"
+      expect(last_response.body).to include('"list":[]', '"snapshot_every_n_requests":1', '"transporting":false')
+
+      config.snapshots_transport_destination_url = 'https://example.org/collect'
+      config.snapshots_transport_auth_key = 'private-key'
+      get "#{config.base_url_path}snapshots"
+      expect(last_response.body).to include('"transporting":true')
+      expect(last_response.body).not_to include('private-key')
+    end
+
     it 'without group_name param it sends groups list in response' do
       base_url = Rack::MiniProfiler.config.base_url_path
       # initial request to initialize storage_instance

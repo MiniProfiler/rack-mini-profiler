@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [CHANGED] Explain why the snapshots page is empty when sampling is disabled, requests already receive the badge, or snapshots are sent elsewhere. [#576](https://github.com/MiniProfiler/rack-mini-profiler/issues/576)
 - [CHANGED] Show request start times in the browser’s local time zone. Hover over the timestamp to see UTC. [#120](https://github.com/MiniProfiler/rack-mini-profiler/issues/120)
 - [FIX] Toggle the badge on keydown so Alt+P (Option+P on macOS) works regardless of key release order. [#476](https://github.com/MiniProfiler/rack-mini-profiler/issues/476)
 - [FIX] Preserve `false` and `nil` SQL bind values instead of displaying the parameter name when `max_sql_param_length` is positive. [#171](https://github.com/MiniProfiler/rack-mini-profiler/issues/171)

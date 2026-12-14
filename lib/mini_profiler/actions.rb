@@ -74,7 +74,9 @@ module Rack
           end
           data = {
             page: "overview",
-            list: list
+            list: list,
+            snapshot_every_n_requests: config.snapshot_every_n_requests,
+            transporting: MiniProfiler.snapshots_transporter?
           }
         end
         data_html = <<~HTML

@@ -306,6 +306,17 @@ test('snapshot fields are sorted, filtered case-insensitively, and rendered as t
   assert.deepEqual(texts(document, 'tr:last-child td'), ['b', '20.0', '0', '', 'west', '', '', '']);
 });
 
+test('empty snapshot overviews distinguish disabled, local and transported sampling', async t => {
+  for (const [settings, expected] of [
+    [{ snapshot_every_n_requests: -1 }, /snapshot_every_n_requests/],
+    [{ snapshot_every_n_requests: 1 }, /speed badge.*2xx/],
+    [{ snapshot_every_n_requests: 1, transporting: true }, /sent to the configured destination/],
+  ]) {
+    const { document } = await loadProfiler(t, { snapshots: { page: 'overview', list: [], ...settings } });
+    assert.match(document.querySelector('p').textContent, expected);
+  }
+});
+
 test('empty snapshots render group names, including entity-looking text, literally', async t => {
   for (const [data, expected] of [
     [{ page: 'overview' }, 'No snapshots exist'],

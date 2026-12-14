@@ -1,7 +1,16 @@
 import { formatDuration, timestampToRelative } from './format.js';
 
-function SnapshotGroups({ list }) {
-  if (!list.length) return <h2>No snapshots exist</h2>;
+function SnapshotGroups({ data }) {
+  const list = data.list || [];
+  if (!list.length) {
+    let hint = 'Requests profiled for the speed badge are not sampled. Try a request without a profiling cookie in :allow_authorized mode. Only 2xx responses are saved.';
+    if (data.snapshot_every_n_requests <= 0) {
+      hint = 'Sampling is disabled. Set snapshot_every_n_requests to a positive number to enable it.';
+    } else if (data.transporting) {
+      hint = 'Snapshots are sent to the configured destination instead of being stored here.';
+    }
+    return <><h2>No snapshots exist</h2><p>{hint}</p></>;
+  }
   return (
     <table class="snapshots-table">
       <thead>
@@ -27,8 +36,8 @@ function SnapshotGroups({ list }) {
 }
 
 export function Snapshots({ data, hiddenCustomFields }) {
+  if (data.page === 'overview') return <SnapshotGroups data={data} />;
   const list = data.list || [];
-  if (data.page === 'overview') return <SnapshotGroups list={list} />;
   if (!list.length) return <h2>No snapshots for {data.group_name}</h2>;
 
   const names = new Set(list.flatMap(row => Object.keys(row.custom_fields || {})));
