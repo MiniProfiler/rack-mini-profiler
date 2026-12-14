@@ -150,6 +150,28 @@ describe Rack::MiniProfiler do
     end
   end
 
+  describe 'HTML response bodies' do
+    it 'leaves chunked HTML intact and open regardless of header case' do
+      chunk = "7\r\n</body>\r\n0\r\nX-End: yes\r\n\r\n"
+      body = Rack::BodyProxy.new([chunk.dup]) {}
+      headers = { Rack::CONTENT_TYPE => 'text/html', 'TRANSFER-ENCODING' => 'chunked', 'trailer' => 'X-End' }
+      profiler = described_class.new(->(_env) { [200, headers, body] })
+
+      _, response_headers, response_body = profiler.call(Rack::MockRequest.env_for('/html'))
+      expect(response_headers['x-miniprofiler-ids']).not_to be_empty
+      expect(response_headers[Rack::CONTENT_LENGTH]).to be_nil
+      expect(response_body).to equal(body)
+      expect(body).not_to be_closed
+      expect(body.join).to eq(chunk)
+    end
+
+    it 'still injects into ordinary multi-part HTML before the server frames it' do
+      body = [+'<html><body>Hi', +'</body></html>']
+      profiler = described_class.new(->(_env) { [200, { Rack::CONTENT_TYPE => 'text/html' }, body] })
+      expect(Rack::MockRequest.new(profiler).get('/html').body).to include('id="mini-profiler"')
+    end
+  end
+
   describe 'with Rack::MiniProfiler before Rack::Deflater' do
     def app
       Rack::Builder.new do

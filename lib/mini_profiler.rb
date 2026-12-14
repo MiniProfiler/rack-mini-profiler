@@ -479,6 +479,10 @@ module Rack
       end
 
       if current.inject_js && content_type =~ /text\/html/
+        # Inserting bytes into an already transfer-encoded body would invalidate
+        # chunk sizes. Leave enumeration and close to the server.
+        return if headers.any? { |name, _| name.casecmp?(Rack::TRANSFER_ENCODING) }
+
         response = Rack::Response.new([], status, headers)
         script   = self.get_profile_script(env, headers)
 

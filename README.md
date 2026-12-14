@@ -540,6 +540,10 @@ which means it will run after `Rack::Deflate` on response processing. To prevent
 HTML in already compressed response body MiniProfiler will suppress compression by setting
 `identity` encoding in `Accept-Encoding` request header.
 
+### Chunked HTML responses
+
+MiniProfiler records timings but skips script injection when `Transfer-Encoding` is already set. To show the badge, let the server handle chunking or, on Rack 2, put `use Rack::Chunked` before `use Rack::MiniProfiler`.
+
 ### Using MiniProfiler with Heroku Redis
 
 If you are using Heroku Redis, you may need to add the following to your `config/initializers/mini_profiler.rb`, in order to get Mini Profiler to work:
