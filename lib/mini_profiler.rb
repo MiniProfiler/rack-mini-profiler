@@ -1,9 +1,14 @@
 # frozen_string_literal: true
 
-require 'cgi'
 require 'json'
 require 'erb'
 require 'rack'
+
+if RUBY_VERSION.to_i >= 4
+  require 'cgi/escape'
+else
+  require 'cgi'
+end
 
 require 'mini_profiler/timer_struct'
 require 'mini_profiler/storage'
