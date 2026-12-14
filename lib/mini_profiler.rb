@@ -480,12 +480,16 @@ module Rack
         return if headers.any? { |name, _| name.casecmp?(Rack::TRANSFER_ENCODING) }
 
         response = Rack::Response.new([], status, headers)
-        script   = self.get_profile_script(env, headers)
-
-        if String === body
-          response.write inject(body, script)
-        else
-          body.each { |fragment| response.write inject(fragment, script) }
+        fragments = String === body ? [body] : body
+        script = nil
+        absolute_urls = false
+        fragments.each do |fragment|
+          # A <base> can redirect even root-relative URLs. Err on the side of
+          # absolute URLs when a fragment ends partway through the tag name.
+          absolute_urls ||= fragment.match?(/<base|<(?:b|ba|bas)?\z/i)
+          response.write(inject(fragment) do
+            script ||= get_profile_script(env, headers, absolute_urls: absolute_urls)
+          end)
         end
         body.close if body.respond_to? :close
         response.finish
@@ -494,10 +498,11 @@ module Rack
       end
     end
 
-    def inject(fragment, script)
+    def inject(fragment, script = nil)
       # find explicit or implicit body
       index = fragment.rindex(/<\/body>/i) || fragment.rindex(/<\/html>/i)
       if index
+        script ||= yield
         # if for whatever crazy reason we dont get a utf string,
         #   just force the encoding, no utf in the mp scripts anyway
         if script.respond_to?(:encoding) && script.respond_to?(:force_encoding)

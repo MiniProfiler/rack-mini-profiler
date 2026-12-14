@@ -44,12 +44,18 @@ module Rack
       # Use it when:
       # * you have disabled auto append behaviour throught :auto_inject => false flag
       # * you do not want script to be automatically appended for the current page. You can also call cancel_auto_inject
-      def get_profile_script(env, response_headers = {})
-        path = public_base_path(env)
+      def get_profile_script(env, response_headers = {}, absolute_urls: false)
+        if absolute_urls
+          origin = request_origin(env)
+          return +'' unless origin
+        end
+        path = qualify_root_relative_url(public_base_path(env), origin)
         version = MiniProfiler::ASSET_VERSION
         if @config.assets_url
           url = @config.assets_url.call('rack-mini-profiler.js', version, env)
           css_url = @config.assets_url.call('rack-mini-profiler.css', version, env)
+          url = qualify_root_relative_url(url, origin) if url
+          css_url = qualify_root_relative_url(css_url, origin) if css_url
         end
 
         url = "#{path}includes.js?v=#{version}" if !url
@@ -91,7 +97,7 @@ module Rack
         # replace the variables
         settings.each do |k, v|
           regex = Regexp.new("\\{#{k}\\}")
-          script.gsub!(regex, v.to_s)
+          script.gsub!(regex) { v.to_s }
         end
 
         current.inject_js = false if current
@@ -216,6 +222,24 @@ module Rack
 
       def public_base_path(env)
         "#{env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME']}#{@config.base_url_path}"
+      end
+
+      private
+
+      def qualify_root_relative_url(url, origin)
+        return url unless origin && url.start_with?('/') && !url.start_with?('//')
+
+        "#{origin}#{url}"
+      end
+
+      def request_origin(env)
+        request = Rack::Request.new(env)
+        # Only let a trusted proxy supply the public origin of the injected script.
+        unless request.trusted_proxy?(env['REMOTE_ADDR'].to_s)
+          request = Rack::Request.new(env.slice('rack.url_scheme', 'HTTPS', 'HTTP_HOST', 'SERVER_NAME', 'SERVER_PORT'))
+        end
+        origin = request.base_url
+        origin if origin.match?(%r{\Ahttps?://(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::\d+)?\z}i)
       end
     end
   end

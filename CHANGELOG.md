@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [FIX] Keep profiler assets and requests on the application origin when a page uses a cross-origin `<base>` tag. [#195](https://github.com/MiniProfiler/rack-mini-profiler/issues/195)
 - [FIX] Stop advertising expired timings to the badge in `MemoryStore`, `FileStore` and `MemcacheStore` to avoid unnecessary 404s. [#71](https://github.com/MiniProfiler/rack-mini-profiler/issues/71)
 - [FIX] Skip script injection into transfer-encoded HTML to preserve HTTP chunk sizes and trailers. [#533](https://github.com/MiniProfiler/rack-mini-profiler/issues/533)
 - [FIX] Show the requests viewer with a valid profiling cookie in `:allow_authorized` mode and support explicit first-visit authorization in `pre_authorize_cb`. [#462](https://github.com/MiniProfiler/rack-mini-profiler/issues/462)
