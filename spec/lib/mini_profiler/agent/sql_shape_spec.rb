@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require 'cgi'
 require 'mini_profiler/agent/sql_shape'
 
 RSpec.describe Rack::MiniProfiler::Agent::SqlShape do
