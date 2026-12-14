@@ -111,8 +111,142 @@ module Rack
         rack_file.call(resources_env)
       end
 
+      AGENT_DETAILS = %w[summary default high].freeze
+      AGENT_HEADERS = { Rack::CACHE_CONTROL => 'no-store', 'x-content-type-options' => 'nosniff' }.freeze
+
+      # Keep duplicates visible and reject invalid escapes/UTF-8 rather than scrubbing them.
+      def agent_query(query)
+        params = Hash.new { |hash, key| hash[key] = [] }
+        query.split('&').each do |pair|
+          key, _, value = pair.partition('=')
+          key = URI.decode_www_form_component(key)
+          value = URI.decode_www_form_component(value)
+          return nil unless key.valid_encoding? && value.valid_encoding?
+          params[key] << value
+        end
+        params
+      rescue ArgumentError
+        nil
+      end
+
+      def live_agent_detail(env, path)
+        header = env['HTTP_X_RACK_MINI_PROFILER']
+        query = env['QUERY_STRING'].to_s
+        return if header && header != 'agent'
+        # Only decode possible matches, including percent-encoded values.
+        return unless header || query.include?('=agent') || query.match?(/=(?:a|ag|age|agen)?%/)
+        return if env['REQUEST_METHOD'] == 'HEAD' || path.start_with?(config.base_url_path) || path == '/rack-mini-profiler/requests'
+
+        params = agent_query(query)
+        return unless params
+        actions = params[config.profile_parameter.to_s]
+        return if actions.empty? && !header
+        return unless actions.empty? || actions == ['agent']
+
+        details = params['agent_detail']
+        detail = env['HTTP_X_RACK_MINI_PROFILER_DETAIL'] || (details.first if details.size == 1)
+        AGENT_DETAILS.include?(detail) ? detail : 'default'
+      end
+
+      def agent_passthrough?(env, status, headers, body)
+        status.to_i == 101 || env['rack.hijack_io'] ||
+          (body.respond_to?(:call) && !body.respond_to?(:each)) ||
+          headers.keys.any? { |key| key.casecmp?('upgrade') || key.casecmp?('rack.hijack') }
+      end
+
       def serve_results(env)
-        request     = Rack::Request.new(env)
+        request = Rack::Request.new(env)
+        query = env['QUERY_STRING'].to_s
+        unless request.get?
+          has_format = query.split('&').any? { |pair| CGI.unescape(pair.partition('=').first) == 'format' }
+          return browser_results(request, env) unless has_format
+
+          error = agent_error(405)
+          error[1]['allow'] = 'GET'
+          error[2] = [] if request.head?
+          return error
+        end
+
+        params = agent_query(query)
+        return agent_error(400) unless params
+        if params.key?('format')
+          formats = params['format']
+          return agent_error(400) unless formats.size == 1 && %w[md json].include?(formats.first)
+          return read_agent_result(env, params, formats.first)
+        end
+
+        result =
+          case env['HTTP_ACCEPT'].to_s.strip.downcase
+          when 'text/markdown' then read_agent_result(env, params, 'md')
+          when 'application/json' then read_agent_result(env, params, 'json')
+          else browser_results(request, env)
+          end
+        result[1]['vary'] = 'Accept'
+        result
+      end
+
+      def read_agent_result(env, params, format)
+        ids = params['id']
+        groups = params['group']
+        return agent_error(400) unless ids.size == 1 && ids.first.match?(/\A[A-Za-z0-9_-]{1,128}\z/)
+        return agent_error(400) if groups.size > 1 || groups.first == ''
+
+        if format == 'md'
+          details = params['detail']
+          detail = details.first || 'default'
+          return agent_error(400) if details.size > 1 || !AGENT_DETAILS.include?(detail)
+        end
+
+        id = ids.first
+        group = groups.first
+        begin
+          page = group ? @storage.load_snapshot(id, group) : @storage.load(id)
+        rescue => e
+          config.storage_failure&.call(e)
+          return agent_error(503)
+        end
+        return agent_error(404) unless page
+        return markdown_report(env, page, detail, id, group) if format == 'md'
+
+        [200, AGENT_HEADERS.merge(Rack::CONTENT_TYPE => 'application/json'), [page.to_json]]
+      end
+
+      def agent_result_path(env, id, group, format)
+        mount = env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME'].to_s.sub(%r{/+\z}, '')
+        path = "#{mount}/#{config.base_url_path.delete_prefix('/')}results"
+        return unless path.ascii_only? && path.match?(%r{\A/(?!/)[A-Za-z0-9._~%/-]+\z})
+
+        query = { id: id, format: format }
+        query[:detail] = 'high' if format == 'md'
+        query[:group] = group if group
+        "#{path}?#{URI.encode_www_form(query)}"
+      end
+
+      def markdown_report(env, page, detail, id, group = nil)
+        require 'mini_profiler/agent/report'
+        more = agent_result_path(env, id, group, 'md') if id && detail != 'high'
+        report = Agent::Report.new(page, detail: detail, more: more)
+        limit = config.agent_high_max_bytes
+        body = report.body(max_bytes: limit)
+        unless body
+          url = agent_result_path(env, id, group, 'json') if id
+          message = "Report exceeds #{limit} bytes."
+          message += " Saved ID: #{id}." if id
+          message += " Download #{url} to disk." if url && url.bytesize <= 2048
+          return agent_error(422, "#{message} Raise agent_high_max_bytes to allow larger reports.")
+        end
+
+        headers = AGENT_HEADERS.merge(REPORT_HEADERS)
+        headers[Rack::CONTENT_TYPE] = 'text/markdown; charset=utf-8'
+        [200, headers, body]
+      end
+
+      def agent_error(status, message = Rack::Utils::HTTP_STATUS_CODES.fetch(status))
+        headers = AGENT_HEADERS.merge(Rack::CONTENT_TYPE => 'text/plain; charset=utf-8', 'x-miniprofiler-report' => 'error')
+        [status, headers, [message]]
+      end
+
+      def browser_results(request, env)
         id          = request.params['id']
         group_name  = request.params['group']
         is_snapshot = group_name && group_name.size > 0
@@ -137,13 +271,12 @@ module Rack
           @storage.set_viewed(user(env), id)
         end
 
-        # If we're an XMLHttpRequest, serve up the contents as JSON
+        result_json = page_struct.to_browser_json
         if request.xhr?
-          result_json = page_struct.to_json
           [200, { 'content-type' => 'application/json' }, [result_json]]
         else
           # Otherwise give the HTML back
-          html = generate_html(page_struct, env)
+          html = generate_html(page_struct, env, result_json)
           [200, { 'content-type' => 'text/html' }, [html]]
         end
       end

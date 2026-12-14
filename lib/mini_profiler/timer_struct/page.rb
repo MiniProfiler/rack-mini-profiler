@@ -120,6 +120,7 @@ module Rack
             head: nil,
             sql_count: 0,
             cached_sql_count: 0,
+            db_round_trips: 0,
             duration_milliseconds_in_sql: 0,
             has_sql_timings: true,
             has_duplicate_sql_timings: false,
@@ -175,7 +176,12 @@ module Rack
         end
 
         def to_json(*a)
-          ::JSON.generate(@attributes.slice(*attributes_to_serialize).merge(extra_json), max_nesting: STORAGE_MAX_NESTING)
+          generate_json
+        end
+
+        def to_browser_json
+          require 'mini_profiler/n_plus_one_detector'
+          generate_json(NPlusOneDetector.detect(self))
         end
 
         def as_json(options = nil)
@@ -191,6 +197,12 @@ module Rack
         end
 
         private
+
+        def generate_json(candidates = nil)
+          data = @attributes.slice(*attributes_to_serialize).merge(extra_json)
+          data[:n_plus_one] = candidates unless candidates.nil? || candidates.empty?
+          ::JSON.generate(data, max_nesting: STORAGE_MAX_NESTING)
+        end
 
         def storage_value(value, ancestors)
           case value

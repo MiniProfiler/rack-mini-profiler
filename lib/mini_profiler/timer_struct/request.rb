@@ -101,7 +101,7 @@ module Rack
           end
         end
 
-        def add_sql(query, elapsed_ms, page, params = nil, skip_backtrace = false, full_backtrace = false, cached = false)
+        def add_sql(query, elapsed_ms, page, params = nil, skip_backtrace = false, full_backtrace = false, cached = false, round_trips: 1)
           TimerStruct::Sql.new(query, elapsed_ms, page, self, params, skip_backtrace, full_backtrace, cached).tap do |timer|
             self[:sql_timings].push(timer)
             timer[:parent_timing_id] = self[:id]
@@ -110,6 +110,7 @@ module Rack
             page[:duration_milliseconds_in_sql]      += elapsed_ms
             page[:sql_count] += 1
             page[:cached_sql_count] += 1 if cached
+            page[:db_round_trips] += round_trips unless cached
           end
         end
 
@@ -132,20 +133,25 @@ module Rack
           last_time&.report_reader_duration(elapsed_ms, row_count, class_name)
         end
 
-        def add_custom(type, elapsed_ms, page)
+        def add_custom(type, elapsed_ms, page, commands: 1)
           TimerStruct::Custom.new(type, elapsed_ms, page, self).tap do |timer|
             timer[:parent_timing_id] = self[:id]
 
+            redis = type.to_s.casecmp?('redis')
+            timer[:commands] = commands if redis && commands != 1
+            count = timer[:commands] || 1
             self[:custom_timings][type] ||= []
             self[:custom_timings][type].push(timer)
 
             self[:custom_timing_stats][type] ||= { count: 0, duration: 0.0 }
-            self[:custom_timing_stats][type][:count]    += 1
+            self[:custom_timing_stats][type][:count]    += count
             self[:custom_timing_stats][type][:duration] += elapsed_ms
 
             page[:custom_timing_stats][type] ||= { count: 0, duration: 0.0 }
-            page[:custom_timing_stats][type][:count]    += 1
-            page[:custom_timing_stats][type][:duration] += elapsed_ms
+            stats = page[:custom_timing_stats][type]
+            stats[:count] += count
+            stats[:duration] += elapsed_ms
+            stats[:round_trips] = stats[:round_trips].to_i + 1 if redis
           end
         end
 
@@ -158,13 +164,13 @@ module Rack
               self[:custom_timings].delete(type)
               self[:custom_timing_stats].delete(type)
             else
-              self[:custom_timing_stats][type][:count] -= 1
+              self[:custom_timing_stats][type][:count] -= custom[:commands] || 1
               self[:custom_timing_stats][type][:duration] -= custom[:duration_milliseconds]
             end
             destination[:custom_timings][type] ||= []
             destination[:custom_timings][type].push(custom)
             destination[:custom_timing_stats][type] ||= { count: 0, duration: 0.0 }
-            destination[:custom_timing_stats][type][:count] += 1
+            destination[:custom_timing_stats][type][:count] += custom[:commands] || 1
             destination[:custom_timing_stats][type][:duration] += custom[:duration_milliseconds]
           end
         end

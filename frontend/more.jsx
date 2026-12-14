@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { CopyButton } from './queries.jsx';
 
 const reports = [
   ['trace-exceptions', 'Trace exceptions'],
@@ -97,7 +98,9 @@ function Backtraces({ level, busy, onChange }) {
   );
 }
 
-function MoreDialog({ page, path, onClose }) {
+function MoreDialog({ page, path, group, onClose }) {
+  const [detail, setDetail] = useState('default');
+  const preview = useRef(null);
   const dialog = useRef(null);
   const pending = useRef(null);
   const backdrop = useRef(false);
@@ -133,6 +136,34 @@ function MoreDialog({ page, path, onClose }) {
       if (typeof data.enabled !== 'boolean' || !data.parameter) throw new Error();
       setSettings(previous => ({ ...previous, ...data }));
     }, change ? 'Could not save this setting. Try again.' : 'Could not load profiler settings.');
+  }
+
+  function agentReport() {
+    const params = new URLSearchParams({ id: page.id, format: 'md', detail });
+    if (group) params.set('group', group);
+    run(async signal => {
+      const response = await request(`${path}results?${params}`, signal);
+      const marker = response.headers.get('X-MiniProfiler-Report');
+      if (marker === 'error' && response.status === 422) {
+        setError('Full SQL exceeds the download limit. Try Default or Summary.');
+        return;
+      }
+      if (!response.ok || marker !== '1' || !/^text\/markdown(?:;|$)/i.test(response.headers.get('Content-Type'))) {
+        throw new Error();
+      }
+      if (detail === 'high') {
+        // Don't put a potentially multi-megabyte SQL capture in the DOM.
+        const blob = await response.blob();
+        if (signal.aborted) return;
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = `profile-${page.id}.md`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      } else {
+        setReport({ title: detail === 'summary' ? 'Agent summary' : 'Agent report', markdown: true, text: await response.text() });
+      }
+    }, 'Could not load the saved profile. It may have expired or access may have changed.');
   }
 
   function runReport() {
@@ -197,8 +228,10 @@ function MoreDialog({ page, path, onClose }) {
         <div class="profiler-more-header">
           {report && <button type="button" class="profiler-action" ref={back} onClick={() => setReport(null)}>Back</button>}
           <strong>{report?.title || 'Mini Profiler'}</strong>
+          {report?.markdown && <CopyButton label="Markdown" text={report.text} target={preview} />}
           {busy && <span role="status">{settings ? 'Working…' : 'Loading…'}</span>}
-          <button type="button" class="profiler-action profiler-close" onClick={onClose}>Close</button>
+          <button type="button" class="profiler-action profiler-close" aria-label="Close dialog"
+            title="Close" onClick={onClose}>×</button>
         </div>
         {report?.commands ? (
           <div class="profiler-command-list" tabIndex="0">
@@ -208,7 +241,7 @@ function MoreDialog({ page, path, onClose }) {
             ))}
           </div>
         ) : report ? (
-          report.graph ? <Flamegraph graph={report.graph} path={path} /> : <pre tabIndex="0">{report.text}</pre>
+          report.graph ? <Flamegraph graph={report.graph} path={path} /> : <pre ref={preview} tabIndex="0">{report.text}</pre>
         ) : (
           <div class="profiler-more-body">
             {settings && (
@@ -226,6 +259,24 @@ function MoreDialog({ page, path, onClose }) {
                 {settings.globallyEnabled !== false && !settings.enabled && (
                   <div class="profiler-more-note">
                     Profiling is off. After leaving this page, use ?{settings.parameter}=enable to turn it back on.
+                  </div>
+                )}
+                {page.id && (
+                  <div class="profiler-reports profiler-agent">
+                    <strong>Agent report</strong>
+                    <div class="profiler-more-note">
+                      {detail === 'high' ? 'Downloads captured SQL, which may contain sensitive values.' : 'Markdown from this saved request. No replay.'}
+                    </div>
+                    <div class="profiler-setting">
+                      <select aria-label="Agent report detail" value={detail} disabled={busy} onChange={event => setDetail(event.currentTarget.value)}>
+                        <option value="summary">Summary (3 KiB)</option>
+                        <option value="default">Default (24 KiB)</option>
+                        <option value="high">Full SQL</option>
+                      </select>
+                      <button type="button" class="profiler-action" aria-disabled={busy} onClick={agentReport}>
+                        {detail === 'high' ? 'Download' : 'Preview'}
+                      </button>
+                    </div>
                   </div>
                 )}
                 {settings.enabled && target && (
@@ -247,7 +298,7 @@ function MoreDialog({ page, path, onClose }) {
                 {error} {!settings && <button type="button" class="profiler-action" onClick={() => loadSettings()}>Retry</button>}
               </div>
             )}
-            {settings?.enabled && !target && <div class="profiler-more-note">Reports require a recorded GET request.</div>}
+            {settings?.enabled && !target && <div class="profiler-more-note">Running a new request requires a recorded GET.</div>}
             {settings?.commands && (
               <button type="button" class="profiler-action profiler-commands" disabled={busy}
                 onClick={() => setReport({ title: 'All commands', commands: true })}>
@@ -261,12 +312,12 @@ function MoreDialog({ page, path, onClose }) {
   );
 }
 
-export function More({ page, path }) {
+export function More({ page, path, group }) {
   const [open, setOpen] = useState(false);
   return (
     <>
       <button type="button" class="profiler-action profiler-more-actions" aria-haspopup="dialog" onClick={() => setOpen(true)}>more</button>
-      {open && <MoreDialog page={page} path={path} onClose={() => setOpen(false)} />}
+      {open && <MoreDialog page={page} path={path} group={group} onClose={() => setOpen(false)} />}
     </>
   );
 }

@@ -4,7 +4,8 @@ module Rack
   class MiniProfiler
     module ProfilingMethods
 
-      def record_sql(query, elapsed_ms, params = nil, cached = nil)
+      # A local query or a continuation of a pipelined batch adds no client exchange.
+      def record_sql(query, elapsed_ms, params = nil, cached = nil, round_trips: 1)
         return unless current && current.current_timer
         c = current
         c.current_timer.add_sql(
@@ -14,7 +15,8 @@ module Rack
           redact_sql_queries? ? nil : params,
           c.skip_backtrace,
           c.full_backtrace,
-          cached
+          cached,
+          round_trips: round_trips
         )
       end
 
@@ -145,7 +147,8 @@ module Rack
       # and keeping a record of its run time.
       #
       # Returns the result of the block, or nil when no block is given.
-      def counter(type, duration_ms = nil)
+      # For Redis, one counter spans a round trip, possibly carrying many commands.
+      def counter(type, duration_ms = nil, commands: 1)
         result = nil
         if block_given?
           start       = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -153,7 +156,7 @@ module Rack
           duration_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start).to_f * 1000
         end
         return result if current.nil? || !request_authorized?
-        current.current_timer.add_custom(type, duration_ms, current.page_struct)
+        current.current_timer.add_custom(type, duration_ms, current.page_struct, commands: commands)
         result
       end
 

@@ -8,6 +8,11 @@ function redisCount(page) {
   return redis ? page.custom_timing_stats?.[redis]?.count || 0 : 0;
 }
 
+function Warning({ repeated, duplicate }) {
+  if (repeated) return <span class="profiler-nuclear profiler-alert" title="Possible N+1">!</span>;
+  return duplicate && <span class="profiler-nuclear" title="Duplicate queries">!</span>;
+}
+
 function isEscape(event) {
   return event.key === 'Escape' || event.which === 27;
 }
@@ -35,13 +40,15 @@ function Badge({ page, active, onClick, compact, showCounts, showRedis }) {
   const name = page.name || '';
   const sql = page.sql_count || 0;
   const redis = redisCount(page);
-  const title = showCounts ? `${name} · ${sql} SQL${redis ? ` · ${redis} Redis` : ''}` : name;
+  const repeated = page.n_plus_one?.length > 0;
+  const title = (showCounts ? `${name} · ${sql} SQL${redis ? ` · ${redis} Redis` : ''}` : name) +
+    (repeated ? ' · Possible N+1' : '');
   const variant = compact ? 'profiler-totals' : 'profiler-request';
   const label = compact && title ? `${formatDuration(page.duration_milliseconds)} ms, ${title}` : undefined;
   return (
     <button type="button" aria-expanded={active} aria-label={label} onClick={onClick} title={title}
       class={`profiler-button ${variant}${active ? ' profiler-button-active' : ''}`}>
-      {page.has_duplicate_sql_timings && <span class="profiler-nuclear" title="Duplicate queries">!</span>}
+      <Warning repeated={repeated} duplicate={page.has_duplicate_sql_timings} />
       <Duration time={page.duration_milliseconds} />
       {!compact && <span class="profiler-name">{name}</span>}
       {!compact && showCounts && <Counts sql={sql} redis={showRedis ? redis : null} />}
@@ -49,11 +56,11 @@ function Badge({ page, active, onClick, compact, showCounts, showRedis }) {
   );
 }
 
-function Popup({ page, options, selection, onShowQueries, onClose, onCloseQueries }) {
+function Popup({ page, options, selection, onShowQueries, onCloseQueries }) {
   return (
     <>
       <div class="profiler-popup">
-        <TimingDetails page={page} options={options} onShowQueries={onShowQueries} onClose={onClose} />
+        <TimingDetails page={page} options={options} onShowQueries={onShowQueries} />
       </div>
       {page.has_sql_timings && selection && (
         <Queries page={page} selection={selection} onClose={onCloseQueries} />
@@ -67,20 +74,21 @@ export function FullResult({ page, options }) {
   return (
     <div class="profiler-result">
       <div class="profiler-popup">
-        <TimingDetails page={page} options={options} onShowQueries={id => setSelection({ id })} />
+        <TimingDetails page={page} options={options} onShowQueries={target => setSelection(target)} />
       </div>
       {page.has_sql_timings && <Queries page={page} full selection={selection} />}
     </div>
   );
 }
 
-function Totals({ count, time, sql, redis, hasDuplicates, expanded, onClick }) {
-  const title = `${count} requests${sql != null ? ` · ${sql} SQL` : ''}${redis ? ` · ${redis} Redis` : ''}`;
+function Totals({ count, time, sql, redis, hasDuplicates, repeated, expanded, onClick }) {
+  const title = `${count} requests${sql != null ? ` · ${sql} SQL` : ''}${redis ? ` · ${redis} Redis` : ''}` +
+    (repeated ? ' · Possible N+1' : '');
   return (
     <div class="profiler-result">
       <button type="button" class="profiler-button profiler-totals profiler-stack-toggle" aria-expanded={expanded}
         title={title} aria-label={`${formatDuration(time)} ms total, ${title}`} onClick={onClick}>
-        {hasDuplicates && <span class="profiler-nuclear" title="Duplicate queries">!</span>}
+        <Warning repeated={repeated} duplicate={hasDuplicates} />
         <Duration time={time} />
         <span class="profiler-unit profiler-reqs">×{count}</span>
         <span class="profiler-chevron" aria-hidden="true" />
@@ -145,8 +153,8 @@ export function Profiler({ ref, container, options }) {
     setState(previous => ({ ...previous, expanded: false, active: null, selection: null }));
   }
 
-  function openQueries(id, trigger) {
-    setState(previous => ({ ...previous, selection: { id, trigger } }));
+  function openQueries(target, trigger) {
+    setState(previous => ({ ...previous, selection: { ...target, trigger } }));
   }
 
   function closeQueries() {
@@ -196,6 +204,7 @@ export function Profiler({ ref, container, options }) {
   const totals = stack && (
     <Totals count={count} time={time} sql={options.showTotalSqlCount ? sql : null}
       redis={showRedis ? redis : null} expanded={expanded}
+      repeated={results.some(({ page }) => page.n_plus_one?.length > 0)}
       hasDuplicates={results.some(({ page }) => page.has_duplicate_sql_timings)}
       onClick={() => expanded ? collapse() : setState(previous => ({ ...previous, expanded: true }))} />
   );
@@ -211,7 +220,7 @@ export function Profiler({ ref, container, options }) {
                 onClick={() => active === id ? closeDetails() : select(id)} />
               {active === id && (
                 <Popup page={page} options={options} selection={selection}
-                  onShowQueries={openQueries} onClose={closeDetails} onCloseQueries={closeQueries} />
+                  onShowQueries={openQueries} onCloseQueries={closeQueries} />
               )}
             </div>
           ))}

@@ -111,11 +111,14 @@ module Rack::MiniProfilerRails
           next if !should_measure?
           next if payload[:name] =~ /SCHEMA/ && Rack::MiniProfiler.config.skip_schema_queries
 
+          connection = payload[:connection]
+          local = connection.respond_to?(:adapter_name) && connection.adapter_name == 'SQLite'
           Rack::MiniProfiler.record_sql(
             payload[:sql],
             (finish - start) * 1000,
             Rack::MiniProfiler.binds_to_params(payload[:binds]),
-            payload[:cached]
+            payload[:cached],
+            round_trips: local ? 0 : 1
           )
         end
 

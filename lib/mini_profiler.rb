@@ -174,7 +174,10 @@ module Rack
       # Someone (e.g. Rails engine) could change the SCRIPT_NAME so we save it
       env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME'] = ENV['PASSENGER_BASE_URI'] || env['SCRIPT_NAME']
 
-      skip_it = matches_action?('skip', env) || (
+      agent_detail = live_agent_detail(env, path)
+      # A resolved agent action takes precedence over all legacy substring matches.
+      actions = agent_detail ? {} : env
+      skip_it = matches_action?('skip', actions) || (
         @config.skip_paths &&
         @config.skip_paths.any? do |p|
           if p.instance_of?(String)
@@ -223,11 +226,11 @@ module Rack
 
       has_disable_cookie = client_settings.disable_profiling?
       # manual session disable / enable
-      if matches_action?('disable', env) || has_disable_cookie
+      if matches_action?('disable', actions) || has_disable_cookie
         skip_it = true
       end
 
-      if matches_action?('enable', env)
+      if matches_action?('enable', actions)
         skip_it = false
         config.enabled = true
       end
@@ -242,13 +245,13 @@ module Rack
       client_settings.disable_profiling = false
 
       # profile gc
-      if matches_action?('profile-gc', env)
+      if matches_action?('profile-gc', actions)
         current.measure = false if current
         return serve_profile_gc(env, client_settings)
       end
 
       # profile memory
-      if matches_action?('profile-memory', env)
+      if matches_action?('profile-memory', actions)
         return serve_profile_memory(env, client_settings)
       end
 
@@ -256,11 +259,11 @@ module Rack
 
       MiniProfiler.create_current(env, @config)
 
-      if matches_action?('normal-backtrace', env)
+      if matches_action?('normal-backtrace', actions)
         client_settings.backtrace_level = ClientSettings::BACKTRACE_NORMAL
-      elsif matches_action?('no-backtrace', env)
+      elsif matches_action?('no-backtrace', actions)
         client_settings.backtrace_level = ClientSettings::BACKTRACE_NONE
-      elsif matches_action?('full-backtrace', env)
+      elsif matches_action?('full-backtrace', actions)
         client_settings.backtrace_level = ClientSettings::BACKTRACE_FULL
       end
 
@@ -269,7 +272,7 @@ module Rack
 
       flamegraph = nil
 
-      trace_exceptions = matches_action?('trace-exceptions', env) && defined? TracePoint
+      trace_exceptions = matches_action?('trace-exceptions', actions) && defined? TracePoint
       status, headers, body, exceptions, trace = nil
 
       if trace_exceptions
@@ -293,7 +296,7 @@ module Rack
         # Prevent response body from being compressed
         env['HTTP_ACCEPT_ENCODING'] = 'identity' if config.suppress_encoding
 
-        if matches_action?('flamegraph', env) || matches_action?('async-flamegraph', env) || env['HTTP_REFERER'] =~ /pp=async-flamegraph/
+        if matches_action?('flamegraph', actions) || matches_action?('async-flamegraph', actions) || actions['HTTP_REFERER'] =~ /pp=async-flamegraph/
           if defined?(StackProf) && StackProf.respond_to?(:run)
             # do not sully our profile with mini profiler timings
             current.measure = false
@@ -349,6 +352,10 @@ module Rack
         env['HTTP_ACCEPT_ENCODING'] = orig_accept_encoding if config.suppress_encoding
       end
 
+      if agent_detail && agent_passthrough?(env, status, headers, body)
+        return [status, headers, body]
+      end
+
       skip_it = current.discard
 
       if (config.authorization_mode == :allow_authorized && !MiniProfiler.request_authorized?)
@@ -356,6 +363,16 @@ module Rack
       end
 
       return client_settings.handle_cookie([status, headers, body]) if skip_it
+
+      if agent_detail
+        begin
+          page = finish_page(env, status, start)
+          result = save_agent_report(env, page, agent_detail)
+          return client_settings.handle_cookie(result)
+        ensure
+          body.close if body.respond_to?(:close)
+        end
+      end
 
       # we must do this here, otherwise current[:discard] is not being properly treated
       if trace_exceptions
@@ -388,9 +405,7 @@ module Rack
         return client_settings.handle_cookie(help(client_settings, env))
       end
 
-      page_struct = current.page_struct
-      page_struct[:user] = user(env)
-      page_struct[:root].record_time((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000)
+      page_struct = finish_page(env, status, start)
 
       if flamegraph && matches_action?("flamegraph", env)
         body.close if body.respond_to? :close
@@ -639,6 +654,27 @@ module Rack
 
     private
 
+    def finish_page(env, status, start)
+      page = current.page_struct
+      page[:root].record_time((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000)
+      page[:response_status] = status.to_i
+      page[:user] = user(env)
+      page
+    end
+
+    def save_agent_report(env, page, detail)
+      begin
+        @storage.save(page)
+        id = page[:id]
+      rescue => e
+        config.storage_failure&.call(e)
+      end
+
+      result = markdown_report(env, page, detail, id)
+      result[1]['x-miniprofiler-agent-id'] = id if id
+      result
+    end
+
     def rails_route_from_path(path, method)
       if defined?(Rails) && defined?(ActionController::RoutingError)
         hash = Rails.application.routes.recognize_path(path, method: method)
@@ -666,6 +702,7 @@ module Rack
         page_struct[:root].record_time(
           (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000
         )
+        page_struct[:response_status] = status
         custom_fields = MiniProfiler.get_snapshot_custom_fields
         page_struct[:custom_fields] = custom_fields if custom_fields
         if Rack::MiniProfiler.snapshots_transporter?

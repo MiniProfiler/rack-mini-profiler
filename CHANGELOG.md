@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [ADDED] Expand consecutive repeated timings, reveal SQL hidden in trivial steps, and jump from possible N+1 warnings to the matching queries.
+- [ADDED] Show logical DB and Redis round trips separately from statement and command counts in timing details and agent reports. Count PostgreSQL pipeline batches and support opt-in redis-client middleware.
+- [ADDED] Get Markdown profiles with `?pp=agent` or `X-Rack-Mini-Profiler: agent`. In **more**, preview and copy a saved profile or download the full SQL report without repeating the request. Stored results also support read-only Markdown and JSON GETs. [#672](https://github.com/MiniProfiler/rack-mini-profiler/issues/672)
 - [ADDED] Change session profiling and SQL backtrace settings or run reports from the **more** dialog without leaving the current page.
 - [ADDED] Copy SQL and full backtraces from the query list. Expand repeated backtrace frames on demand. Click the compact timing badge to inspect one request or expand a list with optional SQL and Redis counts. The timing popup groups its controls in one footer.
 - [BREAKING CHANGE] The Preact UI replaces the old HTML templates, `MiniProfiler.templates` and `vendor.js`. Check custom styles and overrides. The prebuilt assets target Chrome/Edge 111+, Firefox 114+ and Safari 16.4+. Rails apps using `assets_url` need a modern JavaScript compressor such as Terser instead of Uglifier. The gem does not require Node.js at runtime.

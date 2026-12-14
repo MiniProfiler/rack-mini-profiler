@@ -77,6 +77,79 @@ test('trivial server and client rows toggle together; child durations toggle sep
   assert.equal(children.some(visible), false);
 });
 
+test('round trips lead the timings without replacing query and Redis command totals', async t => {
+  const stats = { redis: { count: 50, duration: 5, round_trips: 1 } };
+  const page = makePage({
+    sql_count: 51, db_round_trips: 2, has_sql_timings: true, duration_milliseconds_in_sql: 10,
+    custom_timing_names: ['redis'], custom_timing_stats: stats,
+    root: { custom_timings: { redis: [{ commands: 50 }] }, custom_timing_stats: stats },
+  });
+  const { document } = await loadProfiler(t, { page });
+  const summary = document.querySelector('.profiler-output').firstElementChild;
+  assert.deepEqual(texts(summary, 'strong'), ['2 DB round trips', '1 Redis round trip']);
+  assert.deepEqual(texts(summary, 'span'), ['2 DB round trips · 51 SQL · 20.0%', '1 Redis round trip · 50 commands · 10.0%']);
+  assert.ok(texts(document, '.profiler-timings tbody td').includes('50 Redis'));
+});
+
+test('omits zero and unknown round trips without hiding SQL or Redis totals', async t => {
+  for (const trips of [0, undefined]) {
+    const page = makePage({
+      sql_count: 1, has_sql_timings: true, db_round_trips: trips, cached_sql_count: 1,
+      custom_timing_names: ['redis'], custom_timing_stats: { redis: { count: 2, duration: 1, round_trips: trips } },
+    });
+    const { document } = await loadProfiler(t, { page });
+    const summary = document.querySelector('.profiler-timings-summary').textContent;
+    assert.doesNotMatch(summary, /round trip/);
+    assert.ok(summary.startsWith('1 SQL (1 cached)'));
+    assert.ok(summary.includes('2 Redis'));
+  }
+});
+
+test('a fast preloaded request never starts with an empty timings table', async t => {
+  const step = { is_trivial: true, duration_milliseconds: 0.1 };
+  const page = makePage({
+    has_trivial_timings: true, has_all_trivial_timings: false, has_sql_timings: true, sql_count: 2,
+    root: { ...step, children: [
+      { ...step, id: 'books', name: 'Load books', sql_timings: [{}] },
+      { ...step, id: 'authors', name: 'Preload authors', sql_timings: [{}] },
+      { ...step, id: 'a', name: 'book' }, { ...step, id: 'b', name: 'book' },
+    ] },
+  });
+  const { document } = await loadProfiler(t, { page });
+  assert.ok(visible(document.querySelector('tr[data-timing-id=authors]')));
+  assert.equal(document.querySelector('.profiler-hidden-sql'), null);
+  assert.equal(document.querySelector('.profiler-n-plus-one'), null);
+  document.querySelector('.profiler-group').click();
+  await tick();
+  assert.equal(document.querySelectorAll('.profiler-member').length, 2);
+  document.querySelector('.profiler-toggle-trivial').click();
+  await tick();
+  assert.equal(document.querySelector('.profiler-member'), null);
+  assert.match(document.querySelector('.profiler-hidden-sql').textContent, /2 SQL hidden/);
+});
+
+test('shared report warnings target matching queries across groups and reset on the SQL total', async t => {
+  const children = Array.from({ length: 5 }, (_, i) => ({
+    id: `step-${i}`, name: 'books/_book', duration_milliseconds: 2, start_milliseconds: i * 2,
+    sql_timings: [{ start_milliseconds: i * 2, duration_milliseconds: 1 }, { start_milliseconds: i * 2 + 1, duration_milliseconds: 1 }],
+  }));
+  const page = makePage({ has_sql_timings: true, sql_count: 10, root: { children },
+    n_plus_one: [0, 1].map(index => ({ queries: children.map(step => [step.id, index]) })),
+  });
+  const { document } = await loadProfiler(t, { page, setup(window) { window.scrollBy = () => {}; } });
+  const warnings = document.querySelectorAll('.profiler-n-plus-one');
+  assert.equal(warnings.length, 2);
+  for (const [index, warning] of warnings.entries()) {
+    warning.click();
+    await tick();
+    assert.deepEqual([...document.querySelectorAll('.profiler-query-highlight')].map(row => row.dataset.queryKey),
+      children.map(step => `${step.id}:${index}`));
+  }
+  document.querySelector('.profiler-all-sql').click();
+  await tick();
+  assert.equal(document.querySelector('.profiler-query-highlight'), null);
+});
+
 test('fast client events can be revealed even without trivial server steps', async t => {
   const page = makePage({ client_timings: togglePage.client_timings });
   const { document } = await loadProfiler(t, { page });

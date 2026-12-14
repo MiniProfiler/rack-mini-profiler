@@ -162,6 +162,15 @@ $zindex: 2147483640; // near 32bit max 2147483647
     .profiler-indent {
       letter-spacing: 4px;
     }
+    .profiler-group {
+      display: inline-flex;
+      align-items: baseline;
+      max-width: 100%;
+      gap: 4px;
+      font-weight: 600;
+      .profiler-label { color: $textColor; }
+    }
+    .profiler-member { background: $subtle; }
     .profiler-queries-show {
       font-weight: 600;
       .profiler-unit { color: inherit; }
@@ -177,8 +186,19 @@ $zindex: 2147483640; // near 32bit max 2147483647
     padding: 7px 10px;
     border-top: 1px solid $buttonBorderColor;
   }
+  .profiler-action.profiler-n-plus-one {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 5px 10px;
+    background: #fff5df;
+    color: #894100;
+    overflow-wrap: anywhere;
+  }
   .profiler-timings-summary {
+    border-top: 0;
     color: $mutedColor;
+    .profiler-all-sql { font-weight: 600; }
     strong {
       font-weight: 600;
       color: $numberColor;
@@ -187,6 +207,15 @@ $zindex: 2147483640; // near 32bit max 2147483647
   .profiler-actions {
     font-size: 12px;
     .profiler-snapshots-page-link { margin-left: auto; }
+  }
+
+  .profiler-close {
+    padding: 0 6px;
+    font-size: 18px;
+    font-weight: normal;
+    line-height: 26px;
+    color: $textColor;
+    &:hover { background: $subtle; text-decoration: none; }
   }
 
   .profiler-more {
@@ -326,7 +355,8 @@ $zindex: 2147483640; // near 32bit max 2147483647
       background-color: #fff;
     }
 
-    // Mark the selected step without obscuring slow or cached query colors.
+    // Keep a marker after the initial flash, including with reduced motion.
+    .profiler-query-highlight > td:first-child { box-shadow: inset 3px 0 $anchorColor; }
     @media (prefers-reduced-motion: no-preference) {
       .profiler-query-highlight > td:first-child {
         animation: profiler-query-marker 650ms ease-out;
@@ -433,6 +463,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
     font-weight: bold;
     padding-right: 2px;
   }
+  .profiler-alert { color: #a44b00; font-weight: 700; }
 }
 
 // ajaxed-in results will be appended to this
@@ -671,13 +702,6 @@ $zindex: 2147483640; // near 32bit max 2147483647
       align-items: center;
       padding-block: 4px;
     }
-    .profiler-popup-close {
-      padding: 0 6px;
-      font-size: 18px;
-      line-height: 26px;
-      color: $textColor;
-      &:hover { background: $subtle; text-decoration: none; }
-    }
   }
 
   @media (max-width: 840px) {
@@ -821,8 +845,8 @@ $zindex: 2147483640; // near 32bit max 2147483647
 }
 
 @keyframes profiler-query-marker {
-  0%, 20% { box-shadow: inset 3px 0 $anchorColor; }
-  100% { box-shadow: inset 3px 0 transparent; }
+  0%, 20% { box-shadow: inset 6px 0 $anchorColor; }
+  100% { box-shadow: inset 3px 0 $anchorColor; }
 }
 
 .mp-snapshots {

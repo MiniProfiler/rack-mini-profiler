@@ -56,11 +56,12 @@ RSpec.shared_context 'live PostgreSQL connection' do |before_pg_patch = nil|
     @page.root.sql_timings.map { |timing| timing[:formatted_command_string] }
   end
 
-  def expect_sql_totals(count)
+  def expect_sql_totals(count, round_trips: count)
     timings = @page.root.sql_timings
     total = timings.sum { |timing| timing[:duration_milliseconds] }
     expect(timings.size).to eq(count)
     expect(@page[:sql_count]).to eq(count)
+    expect(@page[:db_round_trips]).to eq(round_trips)
     expect(@page.root[:sql_timings_duration_milliseconds]).to be_within(0.1).of(total)
     expect(@page[:duration_milliseconds_in_sql]).to be_within(0.1).of(total)
   end
@@ -240,6 +241,7 @@ RSpec.shared_examples 'async SQL profiling with ruby-pg' do
     expect_row(@conn.get_result, 81, 'SELECT 81')
     expect(@conn.get_result).to be_nil
     expect(recorded_statements).to eq(['SELECT 81'])
+    expect_sql_totals(1)
   end
 
   %i[send_query send_query_params].each do |sender|
@@ -290,6 +292,7 @@ RSpec.shared_examples 'async SQL profiling with ruby-pg' do
     @conn.send_query_prepared('tracked', [5])
     execution = expect_row(@conn.get_last_result, 15, sql)
     expect(recorded_statements).to eq([sql, rejected_sql, sql])
+    expect_sql_totals(3)
     expect(execution).to equal(@page.root.sql_timings.last)
   end
 
@@ -319,7 +322,61 @@ RSpec.shared_examples 'async SQL profiling with ruby-pg' do
     expect(@conn.get_result).to be_nil
     finish_pipeline
     expect(recorded_statements).to eq([sql, sql])
+    expect_sql_totals(2, round_trips: 1)
     expect(execution).to equal(@page.root.sql_timings.last)
+  end
+
+  it 'counts two drained batches in one pipeline as two round trips' do
+    start_profiling
+    @conn.enter_pipeline_mode
+    2.times do |i|
+      @conn.send_query_params('SELECT 41', [])
+      @conn.send_query_params('SELECT 42', [])
+      @conn.pipeline_sync
+      expect_sql_totals(2 * (i + 1), round_trips: i + 1)
+
+      expect_row(@conn.get_last_result, 41, 'SELECT 41')
+      expect_row(@conn.async_get_result, 42, 'SELECT 42')
+      expect(@conn.get_result).to be_nil
+      expect_result_status(@conn.get_result, PG::PGRES_PIPELINE_SYNC)
+      expect(@conn.get_result).to be_nil
+    end
+    @conn.exit_pipeline_mode
+    expect_sql_totals(4, round_trips: 2)
+    expect(@page.root.sql_timings.map { |sql| sql[:pipelined] }).to eq([true] * 4)
+  end
+
+  it 'starts another batch after blocking even before reading the first result' do
+    start_profiling
+    @conn.enter_pipeline_mode
+    @conn.send_query_params('SELECT 43', [])
+    @conn.pipeline_sync
+    expect(@conn.block).to eq(true)
+    @conn.send_query_params('SELECT 44', [])
+    @conn.pipeline_sync
+
+    expect_row(@conn.get_last_result, 43, 'SELECT 43')
+    expect_result_status(@conn.get_result, PG::PGRES_PIPELINE_SYNC)
+    expect_row(@conn.get_last_result, 44, 'SELECT 44')
+    finish_pipeline
+    expect_sql_totals(2)
+  end
+
+  it 'counts the first measured send on each page sharing a pipeline batch' do
+    start_profiling
+    @conn.enter_pipeline_mode
+    @conn.send_query_params('SELECT 45', [])
+    expect_sql_totals(1)
+    start_profiling
+    @conn.send_query_params('SELECT 46', [])
+    @conn.send_query_params('SELECT 47', [])
+    @conn.pipeline_sync
+
+    expect_row(@conn.get_last_result, 45, nil)
+    expect_row(@conn.get_last_result, 46, 'SELECT 46')
+    expect_row(@conn.get_last_result, 47, 'SELECT 47')
+    finish_pipeline
+    expect_sql_totals(2, round_trips: 1)
   end
 
   it 'does not use an old unnamed prepare after an extended query replaces it' do
@@ -379,7 +436,7 @@ RSpec.shared_examples 'async SQL profiling with ruby-pg' do
     expect(wait[:duration]).to be_within(75).of(wall_ms)
     expect(timing[:first_fetch_duration_milliseconds]).to be < wall_ms / 2
     expect(@page[:duration_milliseconds_in_sql]).to be < wall_ms / 2
-    expect_sql_totals(4)
+    expect_sql_totals(4, round_trips: 1)
   end
 
   {
@@ -455,6 +512,7 @@ RSpec.shared_examples 'async SQL profiling with ruby-pg' do
     end
     finish_pipeline
     expect(recorded_statements).to match_array(sent_nested ? [sql, nested_sql] : [sql])
+    expect_sql_totals(sent_nested ? 2 : 1, round_trips: 1)
   ensure
     config.max_sql_param_length = max_sql_param_length
   end
@@ -491,6 +549,7 @@ RSpec.shared_examples 'async SQL profiling with ruby-pg' do
     expect_row(conn.get_result, 84, 'SELECT 84')
     expect(conn.get_result).to be_nil
     finish_pipeline
+    expect_sql_totals(2, round_trips: drained ? 2 : 1)
   ensure
     config.max_sql_param_length = max_sql_param_length
   end
@@ -541,6 +600,7 @@ RSpec.shared_examples 'async SQL profiling with ruby-pg' do
     expect_row(@conn.get_result, 78, 'SELECT 78')
     expect(@conn.get_result).to be_nil
     finish_pipeline
+    expect(@page[:db_round_trips]).to eq(1)
   ensure
     config.max_sql_param_length = max_sql_param_length
   end

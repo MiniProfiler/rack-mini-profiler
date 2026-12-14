@@ -107,7 +107,9 @@ function mount(signal) {
   const data = document.getElementById('profiler-data');
   container = document.querySelector('.profiler-result-full');
   if (container && (data || window.profiler)) {
-    if (new URLSearchParams(location.search).get('trivial') === '1') options.showTrivial = true;
+    const params = new URLSearchParams(location.search);
+    if (params.get('trivial') === '1') options.showTrivial = true;
+    options.snapshotGroup = params.get('group');
     // Also accept pages rendered by the previous share template.
     const page = data ? JSON.parse(data.textContent) : window.profiler;
     render(<FullResult page={page} options={options} />, container);

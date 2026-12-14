@@ -153,6 +153,7 @@ module Rack
       def help_commands
         {
           'help' => 'Display this command reference.',
+          'agent' => 'Return a Markdown profile instead of the app response (agent_detail=summary, default or high; high includes raw SQL).',
           'env' => 'Display the Rack environment.',
           'skip' => 'Skip profiling for this request.',
           'no-backtrace' => 'Stop collecting SQL backtraces for this session.',

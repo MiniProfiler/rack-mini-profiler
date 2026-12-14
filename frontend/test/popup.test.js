@@ -170,6 +170,7 @@ test('opens one popup at a time, dismisses SQL before its popup, and supports co
   find('.profiler-queries-show').click();
   await tick();
   assert.equal(find('.profiler-queries .kwd').textContent, 'SELECT');
+  assert.equal(find('.profiler-close[aria-label="Close SQL queries"]').textContent, '×');
   find('.profiler-close').click();
   await tick();
   assert.ok(find('.profiler-popup'));
@@ -236,6 +237,7 @@ test('more loads session settings without replay, updates backtraces and runs on
   await click('.profiler-totals');
   const trigger = await click('.profiler-more-actions');
   assert.ok(find('dialog[open]'));
+  assert.equal(find('dialog .profiler-close[aria-label="Close dialog"]').textContent, '×');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, '/app/profiles/settings');
   assert.equal(calls[0].method, 'GET');
@@ -310,6 +312,83 @@ test('backtrace hints preview without saving and Off skips capture without disab
   await click(`${capture} button:last-child`);
   assert.equal(find(`${detail} [aria-pressed=true]`).textContent, 'full');
   assert.deepEqual(writes, ['backtrace=full', 'backtrace=none', 'backtrace=full']);
+});
+
+test('agent preview copies Markdown from a saved POST without replaying it or rendering markup', async t => {
+  const calls = [];
+  const markdown = 'POST /books 201 8ms\n\n- <img src=x>\n';
+  let copied;
+  const { window, posts, find, click } = await popup(t, { ids: 'a', path: '/app/profiles/' }, w => {
+    dialogSupport(w);
+    w.navigator.clipboard = { writeText: text => { copied = text; } };
+    w.fetch = async (url, init) => {
+      calls.push([url, init.method]);
+      if (url.endsWith('settings')) return Response.json(settings);
+      return new Response(markdown, { headers: { 'X-MiniProfiler-Report': '1', 'Content-Type': 'text/markdown; charset=utf-8' } });
+    };
+  });
+  posts[0].finish({ ...page('a'), request_path: '/books', request_method: 'POST' });
+  await tick();
+  await click('.profiler-request');
+  await click('.profiler-more-actions');
+  assert.equal(find('.profiler-run'), null);
+  const select = find('.profiler-agent select');
+  assert.equal(select.value, 'default');
+  select.value = 'summary';
+  select.dispatchEvent(new window.Event('change'));
+  await tick();
+  await click('.profiler-agent button');
+  assert.equal(find('dialog pre').textContent, markdown);
+  assert.equal(find('dialog img'), null);
+  await click('dialog .profiler-copy');
+  assert.equal(copied, markdown);
+  assert.deepEqual(calls, [
+    ['/app/profiles/settings', 'GET'],
+    ['/app/profiles/results?id=a&format=md&detail=summary', 'GET'],
+  ]);
+});
+
+test('full SQL downloads only a verified Markdown response, preserving the snapshot group', async t => {
+  const urls = [];
+  let file, blob;
+  const window = await loadProfiler(t, {
+    page: page('a'), url: 'https://example.test/profiles/results?id=a&group=GET+%2Fbooks%26x',
+    setup(w) {
+      dialogSupport(w);
+      w.URL.createObjectURL = data => { blob = data; return 'blob:profile'; };
+      w.HTMLAnchorElement.prototype.click = function () { file = this.download; };
+      w.fetch = async url => {
+        if (url.endsWith('settings')) return Response.json(settings);
+        urls.push(url);
+        if (urls.length === 1) return new Response('Login');
+        if (urls.length === 2) return new Response('Overflow', { status: 422, headers: { 'X-MiniProfiler-Report': 'error' } });
+        return new Response('SELECT 123', { headers: { 'X-MiniProfiler-Report': '1', 'Content-Type': 'text/markdown' } });
+      };
+    },
+  });
+  const find = selector => window.document.querySelector(selector);
+  find('.profiler-more-actions').click();
+  await tick();
+  const select = find('.profiler-agent select');
+  select.value = 'high';
+  select.dispatchEvent(new window.Event('change'));
+  await tick();
+  assert.match(find('.profiler-agent').textContent, /sensitive/);
+  const download = find('.profiler-agent button');
+  assert.equal(download.textContent, 'Download');
+  download.click();
+  await tick();
+  assert.match(find('dialog [role=alert]').textContent, /expired/);
+  download.click();
+  await tick();
+  assert.match(find('dialog [role=alert]').textContent, /limit/);
+  assert.equal(file, undefined);
+  download.click();
+  await tick();
+  assert.equal(file, 'profile-a.md');
+  assert.equal(await blob.text(), 'SELECT 123');
+  assert.equal(find('dialog pre'), null);
+  assert.equal(urls[2], '/mini-profiler-resources/results?id=a&format=md&detail=high&group=GET+%2Fbooks%26x');
 });
 
 test('more rejects ordinary text responses instead of showing them as reports', async t => {
@@ -575,14 +654,15 @@ test('closing details returns to the stack, while an outside click collapses bot
   posts[0].finish();
   await tick();
   await click('.profiler-totals');
-  await click('.profiler-popup-close');
+  assert.equal(find('.profiler-popup > .profiler-info button'), null);
+  await click('.profiler-button-active');
   posts[1].finish();
   await tick();
   assert.equal(find('.profiler-request'), null);
 
   const total = await click('.profiler-totals');
   const first = await click('.profiler-request');
-  await click('.profiler-popup-close');
+  await click('.profiler-button-active');
   assert.equal(find('.profiler-popup'), null);
   assert.equal(document.activeElement, first);
   assert.equal(total.getAttribute('aria-expanded'), 'true');
@@ -592,6 +672,81 @@ test('closing details returns to the stack, while an outside click collapses bot
   assert.equal(find('.profiler-popup'), null);
   assert.equal(find('.profiler-request'), null);
   assert.equal(total.getAttribute('aria-expanded'), 'false');
+});
+
+test('the Books popup accounts for hidden SQL and expands all 50 invocations without losing focus', async t => {
+  const { posts, find, click, key, window: { document } } = await popup(t, { ids: 'a' });
+  const step = (id, name, i) => ({
+    id, name, depth: 1, start_milliseconds: i, is_trivial: true, duration_milliseconds: 0.02,
+    duration_without_children_milliseconds: 0.02, sql_timings_duration_milliseconds: 0.01,
+    sql_timings: [{ formatted_command_string: 'SELECT 1', start_milliseconds: i, duration_milliseconds: 0.01 }],
+  });
+  const books = Array.from({ length: 50 }, (_, i) => step(`book${i}`, 'books/_book', i + 1));
+  posts[0].finish({
+    ...page('a'), sql_count: 51, db_round_trips: 0, has_duplicate_sql_timings: false,
+    root: { id: 'root', name: 'GET /books', duration_milliseconds: 51, children: [step('load', 'Load books', 0), ...books] },
+    n_plus_one: [{ queries: books.map(book => [book.id, 0]) }],
+  });
+  await tick();
+  assert.equal(find('.profiler-button .profiler-alert').title, 'Possible N+1');
+  await click('.profiler-button');
+  assert.equal(find('.profiler-n-plus-one').textContent, 'Possible N+1 · 50 similar queries in books/_book');
+  assert.equal(find('.profiler-all-sql').textContent, '51 SQL');
+  assert.equal(find('.profiler-hidden-sql').textContent, '1 SQL hidden in trivial steps');
+  const group = find('.profiler-group');
+  assert.match(group.textContent, /books\/_book ×50/);
+  const row = group.closest('tr');
+  assert.equal(row.cells[1].textContent, '1.0');
+  assert.equal(row.cells[3].textContent, '+1.0');
+  assert.match(row.cells[4].textContent, /50 SQL/);
+  assert.equal(row.cells[5].textContent, '0.5');
+  assert.ok(row.querySelector('.profiler-alert'));
+  assert.equal(find('.profiler-member'), null);
+  await click('.profiler-group');
+  assert.equal(group.getAttribute('aria-expanded'), 'true');
+  assert.equal(document.activeElement, group);
+  assert.equal(document.querySelectorAll('.profiler-member').length, 50);
+  assert.equal(find('.profiler-member').classList.contains('profiler-trivial'), false);
+  await click('.profiler-group');
+  assert.equal(find('.profiler-member'), null);
+  const groupSql = row.querySelector('.profiler-queries-show');
+  groupSql.click();
+  await tick();
+  assert.equal(document.querySelectorAll('.profiler-query-highlight').length, 50);
+  assert.equal(find('.profiler-query-highlight[data-timing-id=load]'), null);
+  key('Escape');
+  await tick();
+  assert.equal(document.activeElement, groupSql);
+  await click('.profiler-hidden-sql');
+  assert.equal(find('.profiler-hidden-sql'), null);
+  assert.equal(find('.profiler-output').dataset.showTrivial, 'true');
+  assert.equal(document.activeElement, find('.profiler-toggle-trivial'));
+  await click('.profiler-all-sql');
+  assert.equal(document.querySelectorAll('.profiler-queries tr[data-timing-id]').length, 51);
+  assert.equal(find('.profiler-query-highlight'), null);
+});
+
+test('N+1 warnings in the stack and popup select only matching SQL even after time sorting', async t => {
+  const { posts, find, click, key, window: { document } } = await popup(t, { ids: 'a,b', collapseResults: 'true' });
+  const queries = Array.from({ length: 6 }, (_, index) => ({
+    start_milliseconds: 6 - index, duration_milliseconds: 0.1, formatted_command_string: `SELECT ${index}`,
+  }));
+  posts[0].finish({
+    ...page('a'), has_duplicate_sql_timings: false, sql_count: 6,
+    root: { ...page('a').root, sql_timings: queries },
+    n_plus_one: [{ queries: [0, 1, 3, 4, 5].map(index => ['step', index]) }],
+  });
+  posts[1].finish({ ...page('b'), has_duplicate_sql_timings: false });
+  await tick();
+  assert.match(find('.profiler-stack-toggle').title, /Possible N\+1/);
+  await click('.profiler-stack-toggle');
+  await click('.profiler-request');
+  const warning = await click('.profiler-n-plus-one');
+  assert.deepEqual([...document.querySelectorAll('.profiler-query-highlight')].map(row => row.dataset.queryKey),
+    ['step:5', 'step:4', 'step:3', 'step:1', 'step:0']);
+  key('Escape');
+  await tick();
+  assert.equal(document.activeElement, warning);
 });
 
 test('Escape returns keyboard focus from SQL to details, then to the row and total', async t => {
@@ -670,7 +825,7 @@ test('explicitly non-collapsed results show named rows and optional counts witho
   assert.equal(find('.profiler-request .profiler-name').textContent, '/a');
   assert.equal(find('.profiler-request .profiler-sql-count').textContent, '1 SQL');
   const first = await click('.profiler-request');
-  await click('.profiler-popup-close');
+  await click('.profiler-button-active');
   assert.equal(find('.profiler-popup'), null);
   assert.equal(document.querySelectorAll('.profiler-request').length, 2);
   assert.equal(document.activeElement, first);

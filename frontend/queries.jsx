@@ -11,7 +11,7 @@ const keywords = new Set(`
 // Match comments and quoted text before looking for numbers and keywords.
 const tokens = /--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*'|"(?:""|[^"])*"|`[^`]*`|\b\d+(?:\.\d+)?\b|\b\w+\b/g;
 
-function CopyButton({ label, target, text, reveal }) {
+export function CopyButton({ label, target, text, reveal }) {
   const [status, setStatus] = useState('');
   useEffect(() => {
     if (!status) return;
@@ -82,7 +82,7 @@ function QueryRow({ query }) {
     ? `first result fetched: ${query.first_fetch_duration_milliseconds}ms`
     : undefined;
   return (
-    <tr class={query.row_class} data-timing-id={query.parent_timing_id}>
+    <tr class={query.row_class} data-timing-id={query.parent_timing_id} data-query-key={query.query_key}>
       <td class="profiler-info">
         <div>{query.parent_timing_name}</div>
         <div class="profiler-number">
@@ -150,8 +150,11 @@ export function Queries({ page, full, selection, onClose }) {
   useLayoutEffect(() => {
     if (!selection) return;
     const panel = container.current;
-    const rows = Array.from(panel.querySelectorAll('tr[data-timing-id]'))
-      .filter(row => row.dataset.timingId === String(selection.id));
+    const rows = Array.from(panel.querySelectorAll('tr[data-query-key]')).filter(row => {
+      if (selection.queryKeys) return selection.queryKeys.has(row.dataset.queryKey);
+      if (selection.timingIds) return selection.timingIds.has(row.dataset.timingId);
+      return true;
+    });
     if (!rows.length) return;
 
     // Reading layout after cleanup also restarts the animation on repeated clicks.
@@ -159,6 +162,7 @@ export function Queries({ page, full, selection, onClose }) {
     if (full) window.scrollBy(0, top);
     else panel.scrollTop += top - panel.getBoundingClientRect().top;
 
+    if (!selection.timingIds && !selection.queryKeys) return;
     rows.forEach(row => row.classList.add('profiler-query-highlight'));
     return () => rows.forEach(row => row.classList.remove('profiler-query-highlight'));
   }, [selection, full, queries]);
@@ -173,7 +177,10 @@ export function Queries({ page, full, selection, onClose }) {
               <th class="ta-right" title="Step, start time, query type, duration and records">Step &amp; timing</th>
               <th class="ta-left">
                 SQL &amp; backtrace
-                {!full && <button type="button" class="profiler-action profiler-close" onClick={onClose}>Close</button>}
+                {!full && (
+                  <button type="button" class="profiler-action profiler-close" aria-label="Close SQL queries"
+                    title="Close" onClick={onClose}>×</button>
+                )}
               </th>
             </tr>
           </thead>

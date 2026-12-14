@@ -72,9 +72,10 @@ export function getSqlTimings(root) {
   const steps = [];
   function visit(timing) {
     steps.push({ name: timing.name, intervals: exclusiveIntervals(timing) });
-    for (const query of timing.sql_timings ?? []) {
+    for (const [index, query] of (timing.sql_timings ?? []).entries()) {
       queries.push({
         ...query,
+        query_key: `${timing.id}:${index}`,
         parent_timing_id: query.parent_timing_id ?? timing.id,
         parent_timing_name: timing.name,
         row_class: rowClass(query),

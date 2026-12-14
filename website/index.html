@@ -17,7 +17,11 @@
           </svg>
           Rack Mini Profiler
         </strong>
-        <nav><a href="/mini-profiler-resources/snapshots">Snapshots</a><a href="/?pp=help">Help</a></nav>
+        <nav>
+          <a href="/books">Books</a>
+          <a href="/mini-profiler-resources/snapshots">Snapshots</a>
+          <a href="/?pp=help">Help</a>
+        </nav>
       </header>
 
       <h1>Request playground</h1>
@@ -67,8 +71,10 @@
         </table>
         <p id="empty">No AJAX requests yet. The badge starts with a recorded Discourse page.</p>
       </div>
+      <p>Compare SQLite queries: <a href="/books">N+1 (51 queries)</a> or <a href="/books/preloaded">preloaded (2 queries)</a>.</p>
+      <p>Compare PostgreSQL round trips: <a href="/books/sequential">sequential (51 trips)</a> or <a href="/books/pipelined">pipelined (2 trips)</a>. Set <code>BOOKS_REDIS_URL</code> to compare Redis too (50 trips vs 1).</p>
       <footer>
-        <span>SQL and Redis timings are simulated. <kbd>Alt</kbd> + <kbd>P</kbd> toggles the badge.</span>
+        <span>AJAX SQL and Redis timings are simulated. <kbd>Alt</kbd> + <kbd>P</kbd> toggles the badge.</span>
         <a href="/">Reload Discourse sample</a>
       </footer>
     </main>

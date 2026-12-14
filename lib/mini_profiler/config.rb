@@ -38,6 +38,7 @@ module Rack
             end
           end
           @enabled = true
+          @agent_high_max_bytes = 32 * 1024 * 1024
           @max_sql_param_length = 0 # disable sql parameter collection by default
           @skip_sql_param_names = /password/ # skips parameters with the name password by default
           @enable_advanced_debugging_tools = false
@@ -79,7 +80,7 @@ module Rack
         :storage_options, :user_provider, :enable_advanced_debugging_tools,
         :skip_sql_param_names, :suppress_encoding, :max_sql_param_length,
         :content_security_policy_nonce, :enable_hotwire_turbo_drive_support,
-        :flamegraph_mode, :flamegraph_ignore_gc, :profile_parameter
+        :flamegraph_mode, :flamegraph_ignore_gc, :profile_parameter, :agent_high_max_bytes
 
       # ui accessors
       attr_accessor :collapse_results, :max_traces_to_show, :position,
@@ -113,6 +114,12 @@ module Rack
         @authorization_mode = mode
       end
 
+      undef :agent_high_max_bytes=
+      def agent_high_max_bytes=(bytes)
+        raise ArgumentError, 'agent_high_max_bytes must be a positive integer' unless Integer === bytes && bytes > 0
+        @agent_high_max_bytes = bytes
+      end
+
       def assets_url=(lmbda)
         if defined?(Rack::MiniProfilerRails)
           Rack::MiniProfilerRails.create_engine
@@ -131,7 +138,13 @@ module Rack
       def merge!(config)
         if config
           if Hash === config
-            config.each { |k, v| instance_variable_set "@#{k}", v }
+            config.each do |k, v|
+              if k.to_s == 'agent_high_max_bytes'
+                self.agent_high_max_bytes = v
+              else
+                instance_variable_set "@#{k}", v
+              end
+            end
           else
             self.class.attributes.each { |k|
               v = config.send k

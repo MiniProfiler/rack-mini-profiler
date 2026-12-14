@@ -9,7 +9,7 @@ class SqlPatches
     # A nil entry represents an unprofiled command. A nil queue means that a
     # native operation may have consumed results we could not see; don't attach
     # anything until the connection leaves pipeline mode or is reset.
-    State = Struct.new(:pipeline, :pending, :result_seen)
+    State = Struct.new(:pipeline, :pending, :result_seen, :batch_page_ids)
     Command = Struct.new(:record, :context, :backtrace, :operation, :name, :sql)
     UNPROFILED_SQL = Command.new(nil, nil, nil, :send_sql).freeze
 
@@ -133,7 +133,9 @@ class SqlPatches
         # Calls such as exec_params use the native send and read APIs directly.
         # If they are interrupted, they can leave a command even in a pipeline
         # with no previously tracked sends. discard_results itself never sends.
-        forget_pending(connection, state(connection), force: name != :discard_results)
+        current = state(connection)
+        current.batch_page_ids = nil if current
+        forget_pending(connection, current, force: name != :discard_results)
         remove_prepared(connection, '') if operation == :discard_unnamed
         yield
       end
@@ -183,7 +185,10 @@ class SqlPatches
 
       if recording
         binds = args[1] if operation == :send_sql || operation == :send_prepared
-        record = record_sent_sql(context, sql, SqlPatches.elapsed_time(start), binds)
+        # Capture the batch before bind inspection can send or drain commands.
+        # A sync marker alone does not end a logical round trip.
+        batch = current.batch_page_ids ||= {} if pipeline
+        record = record_sent_sql(context, sql, SqlPatches.elapsed_time(start), binds, batch)
         if record && command
           command.record = record
           command.context = context
@@ -212,10 +217,18 @@ class SqlPatches
       String.new(value).freeze
     end
 
-    def self.record_sent_sql(context, sql, elapsed_ms, binds)
+    def self.record_sent_sql(context, sql, elapsed_ms, binds, batch)
       params = ::Rack::MiniProfiler.binds_to_params(binds)
       return unless context.equal?(measuring_context)
-      ::Rack::MiniProfiler.record_sql(sql, elapsed_ms, params)
+      return ::Rack::MiniProfiler.record_sql(sql, elapsed_ms, params) unless batch
+
+      page_id = context.page_struct[:id]
+      record = ::Rack::MiniProfiler.record_sql(sql, elapsed_ms, params, round_trips: batch[page_id] ? 0 : 1)
+      if record
+        record[:pipelined] = true
+        batch[page_id] = true
+      end
+      record
     rescue StandardError
       # Optional bind inspection or SQL formatting must not turn a successful
       # send into an application exception. Keep the command boundary anyway.
@@ -239,6 +252,7 @@ class SqlPatches
 
     def self.read(connection, name, last, block)
       current = state(connection)
+      current.batch_page_ids = nil
       context = measuring_context
       # Even an empty tracked pipeline needs the guard: a wrapper can issue
       # and consume a command during this read, before profiling starts.
@@ -288,6 +302,7 @@ class SqlPatches
 
     def self.wait(connection)
       current = state(connection)
+      current.batch_page_ids = nil
       # A get_result call takes the fast path for its internal block and
       # sync_get_result calls. An explicit block is timed on its own here.
       context = measuring_context
@@ -401,6 +416,7 @@ class SqlPatches
 
     def self.change_prepared(connection, operation, args, block)
       current = detect_pipeline(connection)
+      current.batch_page_ids = nil if current
       forget_pending(connection, current, force: true)
       return yield(block) if current&.pipeline
 
