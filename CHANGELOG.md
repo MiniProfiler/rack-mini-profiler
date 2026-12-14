@@ -3,6 +3,7 @@
 ## Unreleased
 
 - [ADDED] Open a saved API request's interactive profile via `X-MiniProfiler-Results-Path`, or use `?pp=results` to return the HTML profile instead of the app response. [#377](https://github.com/MiniProfiler/rack-mini-profiler/issues/377)
+- [ADDED] Receive a timing summary for each completed application profile with `config.on_profile_complete`. [#392](https://github.com/MiniProfiler/rack-mini-profiler/issues/392)
 - [FIX] Honor `authorize_request` in `ActionController::Live` actions before the response commits. [#433](https://github.com/MiniProfiler/rack-mini-profiler/issues/433)
 - [FIX] Keep profiler assets and requests on the application origin when a page uses a cross-origin `<base>` tag. [#195](https://github.com/MiniProfiler/rack-mini-profiler/issues/195)
 - [FIX] Stop advertising expired timings to the badge in `MemoryStore`, `FileStore` and `MemcacheStore` to avoid unnecessary 404s. [#71](https://github.com/MiniProfiler/rack-mini-profiler/issues/71)

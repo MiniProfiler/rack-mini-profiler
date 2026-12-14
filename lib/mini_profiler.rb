@@ -15,6 +15,7 @@ require 'mini_profiler/storage'
 require 'mini_profiler/config'
 require 'mini_profiler/profiling_methods'
 require 'mini_profiler/context'
+require 'mini_profiler/profile_summary'
 require 'mini_profiler/client_settings'
 require 'mini_profiler/gc_profiler'
 require 'mini_profiler/snapshots_transporter'
@@ -270,7 +271,7 @@ module Rack
         # The viewer has no controller. A valid cookie permits rendering it, not
         # running debugging commands or extending the application's authorization.
         MiniProfiler.create_current(env, @config)
-        page = finish_page(env, 200, start)
+        page = finish_page(env, 200, start, notify: false)
         result = save_and_inject(env, page, requests_page_response)
         client_settings.write!(result[1], preserve_auth: !MiniProfiler.request_authorized?)
         return result
@@ -437,7 +438,7 @@ module Rack
         return client_settings.handle_cookie(help(client_settings, env))
       end
 
-      page_struct = finish_page(env, status, start)
+      page_struct = finish_page(env, status, start, notify: !requests_page && !flamegraph)
 
       if flamegraph && matches_action?("flamegraph", env)
         body.close if body.respond_to? :close
@@ -683,12 +684,24 @@ module Rack
 
     private
 
-    def finish_page(env, status, start)
+    def finish_page(env, status, start, notify: true)
       page = current.page_struct
       page[:root].record_time((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000)
       page[:response_status] = status.to_i
       page[:user] = user(env)
+      notify_profile_complete(page) if notify && config.on_profile_complete
       page
+    end
+
+    def notify_profile_complete(page)
+      # Do not charge SQL or other work performed by the callback to the request.
+      context = current
+      self.current = nil
+      config.on_profile_complete.call(ProfileSummary.from_page(page))
+    rescue StandardError => e
+      config.logger&.warn("MiniProfiler on_profile_complete failed: #{e.class}")
+    ensure
+      self.current = context
     end
 
     def requests_page_response

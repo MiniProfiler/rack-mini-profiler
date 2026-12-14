@@ -425,6 +425,24 @@ Rack::MiniProfiler.step('Adding two elements') do
 end
 ```
 
+### Profile completion callback
+
+Use `on_profile_complete` to log slow requests without reading the profiler's storage:
+
+```ruby
+Rack::MiniProfiler.config.on_profile_complete = lambda do |profile|
+  next unless profile.duration_ms > 500
+
+  Rails.logger.warn("#{profile.request_method} #{profile.name} took #{profile.duration_ms.round} ms (#{profile.sql_count} SQL calls)")
+end
+```
+
+The callback receives an immutable summary with `id`, `name` (the request path without the query string), `request_method`, `status`, `duration_ms`, `sql_count` and `sql_duration_ms`. Paths can still contain sensitive data.
+
+It runs once after the app returns, before storage or response body streaming. It includes redirects, errors returned by the app and direct `pp=results` and `pp=agent` reports, using the original status. It doesn't enable extra profiling or run for skipped, unauthorized or discarded requests, sampled snapshots, profiler pages or flamegraphs.
+
+The callback runs synchronously on the request thread. Keep it quick or enqueue work yourself. Callback errors are logged when a logger is configured and don't change the response.
+
 ### Using in SPA applications
 
 #### Inspecting requests without the badge
@@ -528,6 +546,7 @@ The available configuration options are:
 Option                              | Default                                                 | Description
 ------------------------------------|---------------------------------------------------------|------------------------
 pre_authorize_cb                    | Rails: dev only<br>Rack: always on                      | A lambda callback that returns true to make mini_profiler visible on a given request.
+on_profile_complete                 | `nil`                                                   | Receive a [summary of each completed profile](#profile-completion-callback).
 position                            | `'top-left'`                                            | Display mini_profiler on `'top-right'`, `'top-left'`, `'bottom-right'` or `'bottom-left'`.
 skip_paths                          | `[]`                                                    | An array of paths that skip profiling. Both `String` and `Regexp` are acceptable in the array.
 skip_schema_queries                 | Rails dev: `true`<br>Othwerwise: `false`                | `true` to skip schema queries.

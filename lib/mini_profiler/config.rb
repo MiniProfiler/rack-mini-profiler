@@ -39,6 +39,7 @@ module Rack
           end
           @enabled = true
           @agent_high_max_bytes = 32 * 1024 * 1024
+          @on_profile_complete = nil
           @max_sql_param_length = 0 # disable sql parameter collection by default
           @skip_sql_param_names = /password/ # skips parameters with the name password by default
           @enable_advanced_debugging_tools = false
@@ -80,7 +81,8 @@ module Rack
         :storage_options, :user_provider, :enable_advanced_debugging_tools,
         :skip_sql_param_names, :suppress_encoding, :max_sql_param_length,
         :content_security_policy_nonce, :enable_hotwire_turbo_drive_support,
-        :flamegraph_mode, :flamegraph_ignore_gc, :profile_parameter, :agent_high_max_bytes
+        :flamegraph_mode, :flamegraph_ignore_gc, :profile_parameter, :agent_high_max_bytes,
+        :on_profile_complete
 
       # ui accessors
       attr_accessor :collapse_results, :max_traces_to_show, :position,
@@ -120,6 +122,14 @@ module Rack
         @agent_high_max_bytes = bytes
       end
 
+      undef :on_profile_complete=
+      def on_profile_complete=(callback)
+        unless callback.nil? || callback.respond_to?(:call)
+          raise ArgumentError, 'on_profile_complete must be nil or callable'
+        end
+        @on_profile_complete = callback
+      end
+
       def assets_url=(lmbda)
         if defined?(Rack::MiniProfilerRails)
           Rack::MiniProfilerRails.create_engine
@@ -139,8 +149,11 @@ module Rack
         if config
           if Hash === config
             config.each do |k, v|
-              if k.to_s == 'agent_high_max_bytes'
+              case k.to_s
+              when 'agent_high_max_bytes'
                 self.agent_high_max_bytes = v
+              when 'on_profile_complete'
+                self.on_profile_complete = v
               else
                 instance_variable_set "@#{k}", v
               end
