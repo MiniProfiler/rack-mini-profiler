@@ -2,10 +2,11 @@ export function formatDuration(duration) {
   return (duration || 0).toFixed(1);
 }
 
-export function renderDate(date) {
+export function renderDate(date, { utc = false } = {}) {
   // Page#extra_json uses the /Date(1308024322065)/ wire format.
   if (typeof date !== 'string') return date;
-  return new Date(parseInt(date.replace('/Date(', ''), 10)).toUTCString();
+  const start = new Date(parseInt(date.replace('/Date(', ''), 10));
+  return utc ? start.toUTCString() : start.toLocaleString();
 }
 
 export function timestampToRelative(timestamp) {

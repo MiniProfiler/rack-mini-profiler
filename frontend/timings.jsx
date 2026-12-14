@@ -219,7 +219,9 @@ export function TimingDetails({ page, options, onShowQueries }) {
           {page.name}
         </span>
         <span class="profiler-overall-duration">{formatDuration(page.duration_milliseconds)} ms</span>
-        <span class="profiler-server-time">{page.machine_name} on {renderDate(page.started_formatted)}</span>
+        <span class="profiler-server-time" title={renderDate(page.started_formatted, { utc: true })}>
+          {page.machine_name} on {renderDate(page.started_formatted)}
+        </span>
       </div>
       <div class="profiler-output" data-show-trivial={showTrivial} data-show-children={showChildren}>
         {(page.has_sql_timings || timings.length > 0) && (

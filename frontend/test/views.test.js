@@ -22,6 +22,14 @@ test('built bundle is ASCII-only so non-UTF8 host pages do not garble non-ASCII 
   assert.equal(/[^\x00-\x7f]/.test(bundle), false);
 });
 
+test('request start time uses the browser locale with UTC in the tooltip', async t => {
+  const { document } = await loadProfiler(t, { page: makePage() });
+  const time = document.querySelector('.profiler-server-time');
+  const start = new Date(1700000000000);
+  assert.equal(time.textContent, `web-1 on ${start.toLocaleString()}`);
+  assert.equal(time.title, start.toUTCString());
+});
+
 test('full results render names and custom fields as text, including entities and zero', async t => {
   const stats = { [markup]: { count: 1, duration: 2 } };
   const page = makePage({
