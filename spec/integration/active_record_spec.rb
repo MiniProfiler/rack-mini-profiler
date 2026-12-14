@@ -22,6 +22,8 @@ describe 'Active Record SQL profiling' do
     ActiveRecord::Schema.define do
       create_table :sql_bind_users do |table|
         table.string :name
+        table.boolean :active
+        table.string :password
       end
     end
 
@@ -39,6 +41,14 @@ describe 'Active Record SQL profiling' do
   after do
     Rack::MiniProfiler.current = nil
     ActiveRecord::Base.connection_pool.disconnect!
+  end
+
+  it 'preserves false and filtered SQLite binds when truncating SQL parameters' do
+    Rack::MiniProfiler.config.max_sql_param_length = 8
+    SqlBindUser.where(name: 'Alice Smith', active: false, password: 'secret').load
+
+    sql = Rack::MiniProfiler.current.current_timer.sql_timings.last
+    expect(sql[:parameters]).to eq([['name', 'Alice Sm...'], ['active', false], ['password', nil]])
   end
 
   it 'profiles find_by_sql queries with unnamed bind parameters' do
