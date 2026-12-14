@@ -467,7 +467,24 @@ See an [example of how to do this in a React useEffect](https://gist.github.com/
 _Note:_ The GUID (`data-version` and the `?v=` parameter on the `src` and `data-css-url`) will change with each release of `rack_mini_profiler`. The MiniProfiler's speed badge will continue to work, although you will have to change the GUID to expire the script to fetch the most recent version.
 
 #### Using MiniProfiler's built in route for apps without HTML responses
-MiniProfiler also ships with a `/rack-mini-profiler/requests` route that displays the speed badge on a blank HTML page. This can be useful when profiling an application that does not render HTML.
+
+Open `/rack-mini-profiler/requests` to see the speed badge for an API that doesn't render HTML.
+
+With `:allow_authorized`, first visit an endpoint that calls `Rack::MiniProfiler.authorize_request`. Use the same `__profilin` cookie and [user identity](#user-result-segregation) for subsequent API requests and the viewer. Without a valid cookie, the request goes to your app, which may return 404.
+
+The viewer doesn't run controller callbacks. To let admins open it directly, check the user supplied by trusted authentication middleware **before** MiniProfiler:
+
+```ruby
+previous = Rack::MiniProfiler.config.pre_authorize_cb
+Rack::MiniProfiler.config.pre_authorize_cb = lambda do |env|
+  next false if previous && !previous.call(env)
+  if env['PATH_INFO'] == '/rack-mini-profiler/requests'
+    next false unless env['my_app.current_user']&.admin?
+    Rack::MiniProfiler.authorize_request
+  end
+  true
+end
+```
 
 #### Register MiniProfiler's assets in the Rails assets pipeline
 

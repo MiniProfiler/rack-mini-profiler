@@ -201,9 +201,11 @@ module Rack
       end
 
       skip_it = (@config.pre_authorize_cb && !@config.pre_authorize_cb.call(env))
+      requests_page = path == '/rack-mini-profiler/requests'
 
       if skip_it || (
         @config.authorization_mode == :allow_authorized &&
+        !(requests_page && MiniProfiler.request_authorized?) &&
         !client_settings.has_valid_cookie?
       )
         if take_snapshot?(path)
@@ -251,6 +253,16 @@ module Rack
 
       # remember that profiling is not disabled (ie enabled)
       client_settings.disable_profiling = false
+
+      if requests_page && @config.authorization_mode == :allow_authorized
+        # The viewer has no controller. A valid cookie permits rendering it, not
+        # running debugging commands or extending the application's authorization.
+        MiniProfiler.create_current(env, @config)
+        page = finish_page(env, 200, start)
+        result = save_and_inject(env, page, requests_page_response)
+        client_settings.write!(result[1], preserve_auth: !MiniProfiler.request_authorized?)
+        return result
+      end
 
       # profile gc
       if matches_action?('profile-gc', actions)
@@ -350,8 +362,8 @@ module Rack
               text_result(message, status: status, headers: headers)
             )
           end
-        elsif path == '/rack-mini-profiler/requests'
-          status, headers, body = [200, { Rack::CONTENT_TYPE => 'text/html' }, [blank_page_html.dup]] # important to dup here!
+        elsif requests_page
+          status, headers, body = requests_page_response
         else
           status, headers, body = @app.call(env)
         end
@@ -428,23 +440,7 @@ module Rack
         page_struct[:flamegraph] = flamegraph
       end
 
-      begin
-        @storage.save(page_struct)
-        # no matter what it is, it should be unviewed, otherwise we will miss POST
-        @storage.set_unviewed(page_struct[:user], page_struct[:id])
-
-        # inject headers, script
-        if status >= 200 && status < 300
-          result = inject_profiler(env, status, headers, body)
-          return client_settings.handle_cookie(result) if result
-        end
-      rescue Exception => e
-        if @config.storage_failure != nil
-          @config.storage_failure.call(e)
-        end
-      end
-
-      client_settings.handle_cookie([status, headers, body])
+      client_settings.handle_cookie(save_and_inject(env, page_struct, [status, headers, body]))
     ensure
       # Make sure this always happens, restoring the context of an outer request on the same thread
       self.current = outer_context
@@ -672,6 +668,25 @@ module Rack
       page[:response_status] = status.to_i
       page[:user] = user(env)
       page
+    end
+
+    def requests_page_response
+      # Script injection mutates the HTML in place, so copy the shared template.
+      [200, { Rack::CONTENT_TYPE => 'text/html' }, [blank_page_html.dup]]
+    end
+
+    def save_and_inject(env, page, response)
+      @storage.save(page)
+      # Track all requests, including POSTs and redirects, until the badge loads them.
+      @storage.set_unviewed(page[:user], page[:id])
+
+      status, headers, body = response
+      return response if status < 200 || status >= 300
+
+      inject_profiler(env, status, headers, body) || response
+    rescue Exception => e
+      @config.storage_failure&.call(e)
+      response
     end
 
     def save_agent_report(env, page, detail)

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - [FIX] Skip script injection into transfer-encoded HTML to preserve HTTP chunk sizes and trailers. [#533](https://github.com/MiniProfiler/rack-mini-profiler/issues/533)
+- [FIX] Show the requests viewer with a valid profiling cookie in `:allow_authorized` mode and support explicit first-visit authorization in `pre_authorize_cb`. [#462](https://github.com/MiniProfiler/rack-mini-profiler/issues/462)
 - [FIX] Hide the snapshots link for unsupported stores and warn instead of failing requests when sampling is configured. [#470](https://github.com/MiniProfiler/rack-mini-profiler/issues/470)
 - [CHANGED] Explain why the snapshots page is empty when sampling is disabled, requests already receive the badge, or snapshots are sent elsewhere. [#576](https://github.com/MiniProfiler/rack-mini-profiler/issues/576)
 - [CHANGED] Show request start times in the browser’s local time zone. Hover over the timestamp to see UTC. [#120](https://github.com/MiniProfiler/rack-mini-profiler/issues/120)

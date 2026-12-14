@@ -644,6 +644,68 @@ describe Rack::MiniProfiler do
       expect(last_response.headers['X-MiniProfiler-Ids']).not_to be_nil
     end
 
+    describe '/rack-mini-profiler/requests' do
+      let(:path) { '/rack-mini-profiler/requests' }
+      let(:config) { Rack::MiniProfiler.config }
+
+      it 'shows unviewed results without renewing the cookie' do
+        get '/explicitly-allowed'
+        get '/explicitly-allowed'
+        id = last_response.headers['X-MiniProfiler-Ids'].split(',').first
+        get path
+        expect(last_response.body).to include('id="mini-profiler"', id)
+        expect(last_response.set_cookie_header).to be_nil
+      end
+
+      it 'requires explicit authorization for a first visit, not just a true pre_authorize_cb result' do
+        config.pre_authorize_cb = lambda do |env|
+          Rack::MiniProfiler.authorize_request if env['PATH_INFO'] == path && env['app.admin']
+          true
+        end
+        get path
+        expect(last_response.status).to eq(404)
+        expect(last_response.set_cookie_header).to be_nil
+
+        get path, {}, 'app.admin' => true
+        expect(last_response).to be_ok
+        expect(last_response.body).to include('id="mini-profiler"')
+        get '/mini-profiler-resources/includes.js'
+        expect(last_response).to be_ok
+      end
+
+      it 'respects pre-authorization denial even with a valid cookie' do
+        get '/explicitly-allowed'
+        config.pre_authorize_cb = ->(_env) { false }
+        get path
+        expect(last_response.status).to eq(404)
+      end
+
+      it 'does not treat a viewer cookie as application authorization for debugging tools' do
+        config.enable_advanced_debugging_tools = true
+        get '/explicitly-allowed'
+        get path, { pp: 'env' }
+        expect(last_response.body).not_to include('Rack Environment')
+      end
+
+      it 'keeps the original token when re-enabling the viewer during token rotation' do
+        get '/explicitly-allowed'
+        post '/mini-profiler-resources/settings', { enabled: 'false' }, 'HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest'
+        get path
+        expect(last_response.status).to eq(404)
+
+        store = config.storage_instance
+        original = store.allowed_tokens.first
+        allow(store).to receive(:allowed_tokens).and_return(['current', original])
+        get path, { pp: 'enable' }
+        expect(last_response.body).to include('id="mini-profiler"')
+        get path
+        expect(last_response).to be_ok
+        allow(store).to receive(:allowed_tokens).and_return(['current'])
+        get path
+        expect(last_response.status).to eq(404)
+      end
+    end
+
     it "does not discard the authorization cookie when skipping a slow request" do
       Rack::MiniProfiler.config.skip_paths = ['/path2/']
       get '/explicitly-allowed'

@@ -68,7 +68,7 @@ module Rack
       def write!(headers, preserve_auth: false)
         tokens_changed = false
         if preserve_auth && @allowed_tokens && @orig_auth_tokens
-          # A settings request validated the cookie but did not run application
+          # A profiler page validated the cookie but did not run application
           # authorization. Never upgrade a rotating token to a newer one here.
           tokens = @allowed_tokens & @orig_auth_tokens
         elsif MiniProfiler.request_authorized? && MiniProfiler.config.authorization_mode == :allow_authorized
