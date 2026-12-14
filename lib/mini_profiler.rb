@@ -21,6 +21,11 @@ module Rack
     include Actions
     include Views
 
+    # ActionController::Live copies thread locals by reference. Share a mutable
+    # decision even on the first visit, before there is a profiling context.
+    AuthorizationState = Struct.new(:authorized)
+    private_constant :AuthorizationState
+
     class << self
       include Rack::MiniProfiler::ProfilingMethods
       attr_accessor :subscribe_sql_active_record
@@ -78,15 +83,15 @@ module Rack
       end
 
       def authorize_request
-        Thread.current[:mp_authorized] = true
+        (Thread.current[:mp_authorization] ||= AuthorizationState.new).authorized = true
       end
 
       def deauthorize_request
-        Thread.current[:mp_authorized] = nil
+        Thread.current[:mp_authorization]&.authorized = nil
       end
 
       def request_authorized?
-        Thread.current[:mp_authorized]
+        Thread.current[:mp_authorization]&.authorized
       end
 
       def advanced_tools_message
@@ -171,10 +176,12 @@ module Rack
     end
 
     def call(env)
-      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       outer_context = current
+      outer_auth_state = Thread.current[:mp_authorization]
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      initial_authorized = outer_auth_state&.authorized unless @config.authorization_mode == :allow_authorized
+      Thread.current[:mp_authorization] = AuthorizationState.new(initial_authorized)
       client_settings = ClientSettings.new(env, @storage, start)
-      MiniProfiler.deauthorize_request if @config.authorization_mode == :allow_authorized
 
       status = headers = body = nil
       path         = env['PATH_INFO'].sub('//', '/')
@@ -444,6 +451,7 @@ module Rack
     ensure
       # Make sure this always happens, restoring the context of an outer request on the same thread
       self.current = outer_context
+      Thread.current[:mp_authorization] = outer_auth_state
     end
 
     def matches_action?(action, env)

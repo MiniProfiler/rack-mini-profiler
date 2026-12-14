@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [FIX] Honor `authorize_request` in `ActionController::Live` actions before the response commits. [#433](https://github.com/MiniProfiler/rack-mini-profiler/issues/433)
 - [FIX] Keep profiler assets and requests on the application origin when a page uses a cross-origin `<base>` tag. [#195](https://github.com/MiniProfiler/rack-mini-profiler/issues/195)
 - [FIX] Stop advertising expired timings to the badge in `MemoryStore`, `FileStore` and `MemcacheStore` to avoid unnecessary 404s. [#71](https://github.com/MiniProfiler/rack-mini-profiler/issues/71)
 - [FIX] Skip script injection into transfer-encoded HTML to preserve HTTP chunk sizes and trailers. [#533](https://github.com/MiniProfiler/rack-mini-profiler/issues/533)

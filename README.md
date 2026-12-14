@@ -317,6 +317,8 @@ rack-mini-profiler is designed with production profiling in mind. To enable that
   end
 ```
 
+With `ActionController::Live`, call `authorize_request` before the response commits (for example, in `before_action` or before the first `response.stream.write`).
+
 > [!WARNING]
 > If your production application is running on more than one server (or more than one dyno) you will need to configure rack mini profiler's storage to use Redis or Memcache. See [storage](#storage) for information on changing the storage backend.
 
