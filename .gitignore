@@ -6,5 +6,6 @@ tmp
 *~
 Gemfile.lock
 coverage
+node_modules/
 .sass-cache/
 .rubocop-https---raw-githubusercontent-com-discourse-discourse-master--rubocop-yml

@@ -1,7 +1,58 @@
 # frozen_string_literal: true
+
+require 'uri'
+
 module Rack
   class MiniProfiler
     module Actions
+      # The in-page viewer must distinguish reports from ordinary app responses
+      # when a request is skipped, discarded or no longer authorized.
+      REPORT_HEADERS = { 'x-miniprofiler-report' => '1', Rack::CACHE_CONTROL => 'no-store' }.freeze
+
+      def serve_settings(env, client_settings)
+        request = Rack::Request.new(env)
+        headers = { Rack::CACHE_CONTROL => 'no-store' }
+        if request.post?
+          return [403, headers, []] unless env['HTTP_X_REQUESTED_WITH'] == 'XMLHttpRequest'
+          return [415, headers, []] unless request.media_type == 'application/x-www-form-urlencoded'
+          return [400, headers, []] unless update_setting(request, client_settings)
+        elsif !request.get?
+          return [405, headers.merge('allow' => 'GET, POST'), []]
+        end
+
+        data = {
+          globallyEnabled: !!config.enabled,
+          enabled: !!config.enabled && !client_settings.disable_profiling?,
+          backtrace: ClientSettings::BACKTRACE_LEVELS.key(client_settings.effective_backtrace_level) || :normal,
+          advanced: !!advanced_debugging_enabled?,
+          parameter: config.profile_parameter,
+          scriptName: env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME'].to_s
+        }
+        data[:commands] = help_commands if request.get?
+        headers[Rack::CONTENT_TYPE] = 'application/json'
+        client_settings.write!(headers, preserve_auth: true) if request.post?
+        [200, headers, [data.to_json]]
+      end
+
+      def update_setting(request, client_settings)
+        # Even a fully percent-encoded setting fits in 64 bytes. Keep duplicate keys visible.
+        body = request.body&.read(65).to_s
+        return false if body.bytesize > 64 || !body.ascii_only?
+
+        pairs = URI.decode_www_form(body)
+        return false unless pairs.size == 1
+
+        key, value = pairs.first
+        if key == 'enabled' && %w[true false].include?(value)
+          client_settings.disable_profiling = value == 'false'
+        elsif key == 'backtrace' && %w[none normal full].include?(value)
+          client_settings.backtrace_level = ClientSettings::BACKTRACE_LEVELS.fetch(value.to_sym)
+        else
+          return false
+        end
+        true
+      end
+
       def serve_snapshot(env)
         MiniProfiler.authorize_request
         status = 200
@@ -118,7 +169,8 @@ module Rack
       def serve_profile_gc(env, client_settings)
         return tool_disabled_message(client_settings) if !advanced_debugging_enabled?
 
-        client_settings.handle_cookie(Rack::MiniProfiler::GCProfiler.new.profile_gc(@app, env))
+        status, headers, body = Rack::MiniProfiler::GCProfiler.new.profile_gc(@app, env)
+        client_settings.handle_cookie([status, headers.merge(REPORT_HEADERS), body])
       end
 
       def serve_profile_memory(env, client_settings)

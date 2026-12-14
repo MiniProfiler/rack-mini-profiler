@@ -1,0 +1,18 @@
+{
+  "name": "rack-mini-profiler",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite build --watch",
+    "test": "npm run build && node --test frontend/test/*.test.js"
+  },
+  "dependencies": {
+    "preact": "^11.3.0"
+  },
+  "devDependencies": {
+    "jsdom": "^31.3.0",
+    "sass": "^1.109.0",
+    "vite": "^8.4.2"
+  }
+}

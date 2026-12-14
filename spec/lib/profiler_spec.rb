@@ -264,7 +264,8 @@ describe Rack::MiniProfiler do
 
       expect(response).to match([
         200,
-        { Rack::CONTENT_TYPE => "text/plain; charset=utf-8", Rack::SET_COOKIE => %r{^__profilin=p%3Dt; path=/; httponly; samesite=lax$}i },
+        { Rack::CONTENT_TYPE => "text/plain; charset=utf-8", Rack::CACHE_CONTROL => 'no-store',
+          'x-miniprofiler-report' => '1', Rack::SET_COOKIE => %r{^__profilin=p%3Dt; path=/; httponly; samesite=lax$}i },
         ["Please install the stackprof gem and require it: add gem 'stackprof' to your Gemfile"],
       ])
     end
@@ -277,7 +278,8 @@ describe Rack::MiniProfiler do
 
       expect(response).to match([
         500,
-        { Rack::CONTENT_TYPE => "text/plain; charset=utf-8", Rack::SET_COOKIE => %r{^__profilin=p%3Dt; path=/; httponly; samesite=lax$}i },
+        { Rack::CONTENT_TYPE => "text/plain; charset=utf-8", Rack::CACHE_CONTROL => 'no-store',
+          'x-miniprofiler-report' => '1', Rack::SET_COOKIE => %r{^__profilin=p%3Dt; path=/; httponly; samesite=lax$}i },
         ["Please install the memory_profiler gem and require it: add gem 'memory_profiler' to your Gemfile"],
       ])
 

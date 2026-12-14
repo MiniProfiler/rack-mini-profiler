@@ -27,7 +27,9 @@ module Rack
         @store = store
         @start = start
         @backtrace_level = nil
-        @orig_disable_profiling = @disable_profiling = nil
+        # An absent dp flag already means enabled. Avoid rewriting an unchanged
+        # cookie if a concurrent request has since saved different preferences.
+        @orig_disable_profiling = @disable_profiling = false
 
         @allowed_tokens, @orig_auth_tokens = nil
 
@@ -63,13 +65,15 @@ module Rack
         result
       end
 
-      def write!(headers)
-
+      def write!(headers, preserve_auth: false)
         tokens_changed = false
-
-        if MiniProfiler.request_authorized? && MiniProfiler.config.authorization_mode == :allow_authorized
-          @allowed_tokens ||= @store.allowed_tokens
-          tokens_changed = !@orig_auth_tokens || ((@allowed_tokens - @orig_auth_tokens).length > 0)
+        if preserve_auth && @allowed_tokens && @orig_auth_tokens
+          # A settings request validated the cookie but did not run application
+          # authorization. Never upgrade a rotating token to a newer one here.
+          tokens = @allowed_tokens & @orig_auth_tokens
+        elsif MiniProfiler.request_authorized? && MiniProfiler.config.authorization_mode == :allow_authorized
+          tokens = @allowed_tokens ||= @store.allowed_tokens
+          tokens_changed = !@orig_auth_tokens || ((tokens - @orig_auth_tokens).length > 0)
         end
 
         if  @orig_disable_profiling != @disable_profiling ||
@@ -80,7 +84,7 @@ module Rack
           settings = { "p" => "t" }
           settings["dp"] = "t"                  if @disable_profiling
           settings["bt"] = @backtrace_level     if @backtrace_level
-          settings["a"] = @allowed_tokens.join("|") if @allowed_tokens && MiniProfiler.request_authorized?
+          settings["a"] = tokens.join("|") if tokens && !tokens.empty?
           settings_string = settings.map { |k, v| "#{k}=#{v}" }.join(",")
           cookie = { value: settings_string, path: MiniProfiler.config.cookie_path, httponly: true }
           cookie[:secure] = true if @request.ssl?

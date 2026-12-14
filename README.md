@@ -379,7 +379,7 @@ if (window.MiniProfiler !== undefined) {
 }
 ```
 
-This method will remove profiling information that was related to previous page and clear aggregate statistics.
+Call this before starting the new route's requests. It clears the previous badge and totals. Results already downloading can still appear, so apps that finish routing after fetching data keep those timings. To discard pending results too, use `window.MiniProfiler.pageTransition({ cancelPending: true })`.
 
 #### MiniProfiler's speed badge on pages that are not generated via Rails
 You need to inject the following in your SPA to load MiniProfiler's speed badge ([extra details surrounding this script](https://github.com/MiniProfiler/rack-mini-profiler/issues/139#issuecomment-192880706) and [credit for the script tag](https://github.com/MiniProfiler/rack-mini-profiler/issues/479#issue-782488320) to [@ivanyv](https://github.com/ivanyv)):
@@ -414,7 +414,10 @@ _Note:_ The GUID (`data-version` and the `?v=` parameter on the `src` and `data-
 MiniProfiler also ships with a `/rack-mini-profiler/requests` route that displays the speed badge on a blank HTML page. This can be useful when profiling an application that does not render HTML.
 
 #### Register MiniProfiler's assets in the Rails assets pipeline
-MiniProfiler can be configured so it registers its assets in the assets pipeline. To do that, you'll need to provide a lambda (or proc) to the `assets_url` config (see the below section). The callback will receive 3 arguments which are: `name` represents asset name (currently it's either `rack-mini-profiling.js` or `rack-mini-profiling.css`), `assets_version` is a 32 characters long hash of MiniProfiler's assets, and `env` which is the `env` object of the request. MiniProfiler expects the `assets_url` callback to return a URL from which the asset can be loaded (the return value will be used as a `href`/`src` attribute in the DOM). If the `assets_url` callback is not set (the default) or it returns a non-truthy value, MiniProfiler will fallback to loading assets from its own middleware (`/mini-profiler-resources/*`). The following callback should work for most applications:
+
+The prebuilt UI targets Chrome/Edge 111+, Firefox 114+ and Safari 16.4+. If your pipeline compresses JavaScript, use a compressor that understands modern syntax (for example, Terser). Legacy Uglifier cannot parse the bundle. Serving the assets directly through the middleware avoids this step.
+
+MiniProfiler can also use the Rails asset pipeline. Set `assets_url` to a callback that takes the asset name (`rack-mini-profiler.js` or `rack-mini-profiler.css`), the 32-character asset version and the request environment. Return a URL for the script or stylesheet. If the callback is not configured or returns `nil` or `false`, MiniProfiler serves that asset from its own middleware (`/mini-profiler-resources/*`). For example:
 
 ```ruby
 Rack::MiniProfiler.config.assets_url = ->(name, version, env) {
@@ -452,10 +455,10 @@ flamegraph_mode                     | `:wall`                                   
 flamegraph_ignore_gc                | `false`                                                 | Whether to ignore garbage collection frames in flamegraphs.
 base_url_path                       | `'/mini-profiler-resources/'`                           | Path for assets; added as a prefix when naming assets and sought when responding to requests.
 cookie_path                         | `'/'`                                                   | Set-Cookie header path for profile cookie
-collapse_results                    | `true`                                                  | If multiple timing results exist in a single page, collapse them till clicked.
-max_traces_to_show                  | 20                                                      | Maximum number of mini profiler timing blocks to show on one page
-html_container                      | `body`                                                  | The HTML container (as a jQuery selector) to inject the mini_profiler UI into
-show_total_sql_count                | `false`                                                 | Displays the total number of SQL executions.
+collapse_results                    | `true`                                                  | Show the duration and, for multiple requests, a request count and small chevron. Click to open one timing or expand the list. Click the total again to collapse. Enabling `show_controls` keeps the list expanded.
+max_traces_to_show                  | 20                                                      | Number of recent requests to keep in the list. Totals still include earlier requests on the page.
+html_container                      | `body`                                                  | CSS selector for the element that contains the profiler UI.
+show_total_sql_count                | `false`                                                 | Show SQL counts (including cached queries) and recorded Redis counts in the expanded request list and the compact badge’s tooltip.
 enable_advanced_debugging_tools     | `false`                                                 | Enables sensitive debugging tools that can be used via the UI. In production we recommend keeping this disabled as memory and environment debugging tools can expose contents of memory that may contain passwords. Defaults to `true` in development.
 assets_url                          | `nil`                                                   | See the "Register MiniProfiler's assets in the Rails assets pipeline" section above.
 snapshot_every_n_requests           | `-1`                                                    | Determines how frequently snapshots are taken. See the "Snapshots Sampling" above for more details.
@@ -496,28 +499,39 @@ The above code snippet is [Heroku's officially suggested workaround](https://hel
 
 ## Special query strings
 
-If you include the query string `pp=help` at the end of your request you will see the various options available. You can use these options to extend or contract the amount of diagnostics rack-mini-profiler gathers.
+Click **more** in a timing panel to change session profiling or SQL backtrace collection without leaving the page. Changes apply to future requests. If you disable profiling for your session and navigate away, append `?pp=enable` to turn it back on. Be aware that this command also enables profiling for the server process if it was disabled globally.
+
+Turn **SQL backtraces** off to skip stack capture while retaining SQL timings and counts. When on, **Normal** applies the configured frame filters and **Full** keeps the unfiltered stack. Both respect `backtrace_threshold_ms`. To start with collection off for everyone, set `Rack::MiniProfiler.config.default_backtrace_level = :none`.
+
+For a recorded GET, **Run report** sends a new request to the displayed path and shows the result in the dialog. Opening the dialog or changing settings does not repeat the request. Advanced reports are only offered when `enable_advanced_debugging_tools` is enabled.
+
+**All commands** shows the query parameters in the dialog. You can also append `?pp=help` to open the standalone reference.
 
 ## Development
 
-If you want to contribute to this project, that's great, thank you! You can run the following rake task:
+The profiler UI is written in Preact. Vite bundles it as a classic script and a stylesheet so applications can use the gem without installing Node.
 
+To work on the UI, install Node.js 24 LTS (24.15 or later) with npm and run:
+
+```sh
+bundle install
+BUNDLE_GEMFILE=website/Gemfile bundle install
+bundle exec rake client_dev
 ```
-$ BUNDLE_GEMFILE=website/Gemfile bundle install
-$ bundle exec rake client_dev
-```
 
-This will start a local Sinatra server at `http://localhost:9292` where you'll be able to preview your changes. Refreshing the page should be enough to see any changes you make to files in the `lib/html` directory.
+Open `http://localhost:9292` to try the request playground. The badge starts with a recorded Discourse page. Send individual Fetch or XHR requests, a mixed burst, or one request per second. The demo simulates SQL and Redis timings without either service. **Clear all** stops traffic and clears the badge and request log.
 
-Make sure to prepend `bundle exec` before any Rake tasks you run.
+Edit the JSX, JavaScript and SCSS in `frontend/`. Vite watches these files; refresh the page after a rebuild. You can also use `npm ci` and `npm run dev` to watch without starting Sinatra.
+
+The Rake tasks install the locked npm dependencies when needed. `bundle exec rake update_asset_version` runs a one-off build. Commit `lib/html/includes.js`, `lib/html/includes.css` and `lib/mini_profiler/asset_version.rb` alongside source changes. `bundle exec rake build` rebuilds those assets before Bundler packages the gem in `pkg/`.
 
 ## Running the Specs
 
-You need Memcached and Redis services running for the specs.
+The Ruby specs need Memcached and Redis running. The frontend tests run the bundled UI in jsdom and do not need either service.
 
-```
-$ bundle exec rake build
-$ bundle exec rake spec
+```sh
+bundle exec rake spec
+bundle exec rake client_test
 ```
 
 ## Licence

@@ -1,7 +1,8 @@
 <html>
     <head>
+        <meta charset="utf-8">
         <title><%= name %> (<%= duration %> ms) - Profiling Results</title>
-        <script type='text/javascript'> var profiler = <%= json %>; </script>
+        <script id="profiler-data" type="application/json"><%= json %></script>
         <%= includes %>
     </head>
     <body>

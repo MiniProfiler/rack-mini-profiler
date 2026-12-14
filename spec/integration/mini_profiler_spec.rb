@@ -130,6 +130,8 @@ describe Rack::MiniProfiler do
       id = h.split(",")[0]
       get "/mini-profiler-resources/results?id=#{id}"
       expect(last_response).to be_ok
+      data = last_response.body[%r{<script id="profiler-data" type="application/json">(.*?)</script>}m, 1]
+      expect(JSON.parse(data)['id']).to eq(id)
     end
 
     it 'avoids xss attacks' do
@@ -173,6 +175,13 @@ describe Rack::MiniProfiler do
   it 'works with async-flamegraph' do
     pid = fork do # Avoid polluting main process with stackprof
       require 'stackprof'
+
+      get '/html', nil, { 'HTTP_X_RACK_MINI_PROFILER' => 'flamegraph',
+                          'HTTP_ACCEPT' => 'application/vnd.rack-mini-profiler+json' }
+      expect(last_response.media_type).to eq('application/json')
+      expect(last_response.headers['X-MiniProfiler-Report']).to eq('1')
+      expect(JSON.parse(last_response.body)).to include('samples', 'frames')
+      expect(last_response.headers['X-MiniProfiler-Ids']).to be_nil
 
       # Should store flamegraph for ?pp=async-flamegraph
       get '/html?pp=async-flamegraph'
@@ -233,6 +242,33 @@ describe Rack::MiniProfiler do
       expect(last_response.body.include?('/mini-profiler-resources/includes.js')).to be(false)
     end
 
+  end
+
+  describe 'frontend assets' do
+    it 'injects versioned URLs and serves the bundled script and stylesheet' do
+      get '/html'
+      html = last_response.body
+      %w[js css].each do |extension|
+        name = "includes.#{extension}"
+        path = "/mini-profiler-resources/#{name}?v=#{Rack::MiniProfiler::ASSET_VERSION}"
+        expect(html).to include(path)
+        get path
+        expect(last_response).to be_ok
+        expect(last_response.body.b).to eq(File.binread(File.expand_path("../../lib/html/#{name}", __dir__)))
+      end
+    end
+
+    it 'uses the Rails asset names and falls back to Rack for an unconfigured asset' do
+      version = Rack::MiniProfiler::ASSET_VERSION
+      # Configure the Rack callback without booting the optional Rails engine.
+      assets_url = lambda do |name, digest, _env|
+        "/assets/#{digest}/#{name}" if name == 'rack-mini-profiler.js'
+      end
+      Rack::MiniProfiler.config.merge!(assets_url: assets_url)
+      get '/html'
+      expect(last_response.body).to include(%(src="/assets/#{version}/rack-mini-profiler.js"))
+      expect(last_response.body).to include(%(data-css-url="/mini-profiler-resources/includes.css?v=#{version}"))
+    end
   end
 
   describe 'with a SCRIPT_NAME' do
@@ -357,6 +393,138 @@ describe Rack::MiniProfiler do
     id = response.headers['X-MiniProfiler-Ids']
     id = id.split(",")[0]
     Rack::MiniProfiler.config.storage_instance.load(id)
+  end
+
+  describe 'settings resource' do
+    let(:config) { Rack::MiniProfiler.config }
+    let(:path) { "#{config.base_url_path}settings" }
+    let(:xhr) { { 'HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest' } }
+
+    it 'returns the effective settings at the configured mount without applying query parameters' do
+      config.base_url_path = '/profiler/'
+      config.profile_parameter = 'profile'
+      config.enable_advanced_debugging_tools = true
+      config.default_backtrace_level = :none
+      get path, { enabled: 'false' }, { 'SCRIPT_NAME' => '/mounted' }
+      expect(last_response).to be_ok
+      expect(last_response.media_type).to eq('application/json')
+      expect(last_response.headers[Rack::CACHE_CONTROL]).to eq('no-store')
+      expect(JSON.parse(last_response.body)).to match(
+        'globallyEnabled' => true, 'enabled' => true, 'backtrace' => 'none', 'advanced' => true,
+        'parameter' => 'profile', 'scriptName' => '/mounted',
+        'commands' => a_hash_including('skip', 'async-flamegraph', 'trace-exceptions')
+      )
+    end
+
+    it 'distinguishes global disablement from a session preference' do
+      config.enabled = false
+      get path
+      expect(JSON.parse(last_response.body)).to include('globallyEnabled' => false, 'enabled' => false)
+    end
+
+    it 'persists independent settings across profiler and application requests' do
+      post path, { enabled: 'false' }, xhr
+      expect(last_response).to be_ok
+      expect(last_response.headers[Rack::CACHE_CONTROL]).to eq('no-store')
+      expect(JSON.parse(last_response.body)).to eq(
+        'globallyEnabled' => true, 'enabled' => false, 'backtrace' => 'normal', 'advanced' => false,
+        'parameter' => 'pp', 'scriptName' => ''
+      )
+      expect(config.enabled).to be(true)
+      get '/html'
+      expect(last_response.headers['X-MiniProfiler-Ids']).to be_nil
+
+      post path, { backtrace: 'none' }, xhr
+      get path
+      expect(JSON.parse(last_response.body)).to include('enabled' => false, 'backtrace' => 'none')
+      post path, { enabled: 'true' }, xhr
+      get '/db'
+      expect(load_prof(last_response)[:root][:sql_timings][0][:stack_trace_snippet]).to be_nil
+
+      %w[full normal].each do |level|
+        post path, { backtrace: level }, xhr
+        get path
+        expect(JSON.parse(last_response.body)).to include('enabled' => true, 'backtrace' => level)
+      end
+      expect(config.default_backtrace_level).to eq(:normal)
+    end
+
+    it 'cannot enable a globally disabled profiler' do
+      config.enabled = false
+      post path, { enabled: 'true' }, xhr
+      expect(JSON.parse(last_response.body)['enabled']).to be(false)
+      expect(config.enabled).to be(false)
+    end
+
+    it 'rejects unsupported methods, non-XHR writes and non-form bodies' do
+      put path, { enabled: 'false' }, xhr
+      expect(last_response.status).to eq(405)
+      expect(last_response.headers['Allow']).to eq('GET, POST')
+      post path, { enabled: 'false' }
+      expect(last_response.status).to eq(403)
+      post path, 'enabled=false', xhr.merge('CONTENT_TYPE' => 'text/plain')
+      expect(last_response.status).to eq(415)
+      get path
+      expect(JSON.parse(last_response.body)['enabled']).to be(true)
+    end
+
+    it 'rejects missing, invalid, duplicate and mixed settings without writing cookies' do
+      ['', 'advanced=true', 'enabled=1', 'enabled=%ZZ', 'enabled=%2', 'backtrace=all', 'enabled[]=false',
+       'enabled=true&enabled=false', 'enabled=false&backtrace=full'].each do |body|
+        post "#{path}?enabled=false", body, xhr
+        expect(last_response.status).to eq(400)
+        expect(last_response.headers[Rack::SET_COOKIE]).to be_nil
+        expect(last_response.headers[Rack::CACHE_CONTROL]).to eq('no-store')
+      end
+    end
+
+    it 'respects pre-authorization for reads and writes' do
+      config.pre_authorize_cb = ->(_env) { false }
+      get path
+      expect(last_response.status).to eq(404)
+      post path, { enabled: 'false' }, xhr
+      expect(last_response.status).to eq(404)
+    end
+
+    it 'does not overwrite newer session preferences when an unchanged request finishes' do
+      post path, { backtrace: 'full' }, xhr
+      expect(last_response.headers[Rack::SET_COOKIE]).not_to be_nil
+      get '/db'
+      expect(last_response.headers[Rack::SET_COOKIE]).to be_nil
+    end
+
+    it 'does not renew authorization when changing a preference during token rotation' do
+      config.authorization_mode = :allow_authorized
+      get '/explicitly-allowed-html'
+      store = config.storage_instance
+      original = store.allowed_tokens.first
+      allow(store).to receive(:allowed_tokens).and_return(['current', original])
+      post path, { backtrace: 'full' }, xhr
+      expect(last_response).to be_ok
+      get path
+      expect(JSON.parse(last_response.body)['backtrace']).to eq('full')
+
+      allow(store).to receive(:allowed_tokens).and_return(['current'])
+      get path
+      expect(last_response.status).to eq(404)
+    end
+
+    it 'requires and retains the authorization cookie in allow_authorized mode' do
+      config.authorization_mode = :allow_authorized
+      get path
+      expect(last_response.status).to eq(404)
+      post path, { enabled: 'false' }, xhr
+      expect(last_response.status).to eq(404)
+
+      get '/explicitly-allowed-html'
+      post path, { enabled: 'false' }, xhr
+      expect(last_response).to be_ok
+      get path
+      expect(JSON.parse(last_response.body)['enabled']).to be(false)
+      post path, { enabled: 'true' }, xhr
+      get '/explicitly-allowed-html'
+      expect(last_response.headers['X-MiniProfiler-Ids']).not_to be_nil
+    end
   end
 
   describe 'special options' do
@@ -495,7 +663,9 @@ describe Rack::MiniProfiler do
     end
 
     it "returns a report when an HTTP header is used" do
+      Rack::MiniProfiler.config.enable_advanced_debugging_tools = true
       get '/html', nil, { 'HTTP_X_RACK_MINI_PROFILER' => 'profile-gc' }
+      expect(last_response.headers['X-MiniProfiler-Report']).to eq('1')
       expect(last_response[Rack::CONTENT_TYPE]).to include('text/plain')
     end
   end

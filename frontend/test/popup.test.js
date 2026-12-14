@@ -1,0 +1,677 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { bundle, loadProfiler } from './helpers.js';
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+const page = id => ({
+  id, name: `/${id}`, duration_milliseconds: 12.5, sql_count: 1, has_sql_timings: true,
+  has_flamegraph: true, has_duplicate_sql_timings: true,
+  root: {
+    id: 'step', name: 'Step', duration_milliseconds: 12.5, has_sql_timings: true,
+    sql_timings: [{ start_milliseconds: 2, duration_milliseconds: 3, formatted_command_string: 'SELECT 1' }],
+  },
+});
+
+// Allow results to complete out of order, just as they can in a real app.
+async function popup(t, settings, setup) {
+  const posts = [];
+  const window = await loadProfiler(t, { settings, setup(window) {
+    window.XMLHttpRequest = class extends window.EventTarget {
+      headers = {};
+      open(method, url) { this.method = method; this.url = url; }
+      setRequestHeader(key, value) { this.headers[key] = value; }
+      getResponseHeader(key) { return this.headers[key]; }
+      send(body) {
+        this.params = new URLSearchParams(body);
+        if (this.method === 'POST') posts.push(this);
+      }
+      finish(data = page(this.params.get('id')), status = 200) {
+        this.status = status;
+        this.responseText = JSON.stringify(data);
+        this.onloadend?.();
+        this.dispatchEvent(new window.Event('loadend'));
+      }
+      abort() { this.finish(null, 0); }
+    };
+    setup?.(window);
+  } });
+  const find = selector => window.document.querySelector(selector);
+  const key = (key, modifiers) => window.document.dispatchEvent(new window.KeyboardEvent('keyup', { key, ...modifiers }));
+  const click = async selector => {
+    const button = find(selector);
+    button.focus();
+    button.click();
+    await tick();
+    return button;
+  };
+  return { window, api: window.MiniProfiler, posts, find, key, click };
+}
+
+test('sends Rack form data, deduplicates ids, and aggregates completed traces beyond the display limit', async t => {
+  const { posts, api, find, window } = await popup(t, {
+    ids: 'a,b,a,c', currentId: 'a', maxTraces: '2', collapseResults: 'true', totalSqlCount: 'true',
+    path: '/app/profiles/', cssUrl: '/cdn/profiler.css',
+  }, w => {
+    w.performance.timing = { toJSON: () => ({ navigationStart: 123 }) };
+    w.performance.navigation = { redirectCount: 2 };
+    w.mPt = { t: [{ n: 'setup', d: new Date(127) }] };
+  });
+  assert.equal(find('link[rel=stylesheet]').getAttribute('href'), '/cdn/profiler.css');
+  assert.equal(posts.length, 3);
+  assert.equal(posts[0].url, '/app/profiles/results');
+  assert.equal(posts[0].headers['X-Requested-With'], 'XMLHttpRequest');
+  assert.deepEqual(Object.fromEntries(posts[0].params), {
+    id: 'a', popup: '1', 'clientPerformance[navigation][redirect_count]': '2',
+    'clientPerformance[timing][navigationStart]': '123', 'clientProbes[0][n]': 'setup', 'clientProbes[0][d]': '127',
+  });
+  assert.deepEqual(Object.fromEntries(posts[1].params), { id: 'b', popup: '1' });
+  const withRedis = id => ({
+    ...page(id), custom_timing_names: ['redis'], custom_timing_stats: { redis: { count: 3, duration: 1.5 } },
+  });
+  posts[1].finish(withRedis('b'));
+  posts[0].finish(withRedis('a'));
+  assert.deepEqual([...api.fetchingIds], ['c']);
+  api.fetchResultsExposed(['b', 'c']);
+  assert.equal(posts.length, 3);
+  posts[2].finish();
+  await tick();
+  assert.equal(find('.profiler-totals .profiler-duration-milliseconds').textContent, '37.5 ms');
+  assert.equal(find('.profiler-reqs').textContent, '×3');
+  assert.equal(find('.profiler-totals .profiler-nuclear').title, 'Duplicate queries');
+  assert.equal(find('.profiler-totals').title, '3 requests · 3 SQL · 6 Redis');
+  assert.ok(find('.profiler-chevron'));
+  assert.equal(find('.profiler-sql-count'), null);
+  assert.equal(find('.profiler-redis-count'), null);
+  assert.equal(find('.profiler-request'), null);
+  find('.profiler-totals').click();
+  await tick();
+  assert.equal(find('.profiler-totals .profiler-sql-count').textContent, '3 SQL');
+  assert.equal(find('.profiler-totals .profiler-redis-count').textContent, '6 Redis');
+  assert.deepEqual([...window.document.querySelectorAll('.profiler-button .profiler-name')].map(el => el.textContent), ['/a', '/c']);
+  assert.equal(find('.profiler-request .profiler-redis-count').textContent, '3 Redis');
+  find('.profiler-request').click();
+  await tick();
+  assert.match(find('.profiler-timings-summary').textContent, /3 Redis · 12.0%/);
+  assert.equal(find('.profiler-share-profiler-results').getAttribute('href'), '/app/profiles/results?id=a');
+  assert.equal(find('.profiler-show-flamegraph').getAttribute('href'), '/app/profiles/flamegraph?id=a');
+  assert.equal(find('.profiler-more-actions').getAttribute('aria-haspopup'), 'dialog');
+  find('.profiler-queries-show').click();
+  await tick();
+  assert.ok(find('.profiler-queries'));
+  api.pageTransition();
+  await tick();
+  assert.equal(find('.profiler-result'), null);
+  api.fetchResultsExposed(['d']);
+  posts[3].finish();
+  await tick();
+  assert.equal(find('.profiler-totals .profiler-duration-milliseconds').textContent, '12.5 ms');
+  assert.equal(find('.profiler-sql-count'), null);
+  assert.equal(find('.profiler-redis-count'), null);
+});
+
+test('one compact timing opens directly, then expands into a reversible stack as more requests arrive', async t => {
+  const { window, posts, find, key } = await popup(t, { ids: 'a,b', collapseResults: 'true' });
+  posts[0].finish();
+  await tick();
+  assert.equal(find('.profiler-chevron'), null);
+  assert.equal(find('.profiler-reqs'), null);
+  assert.equal(find('.profiler-name'), null);
+  find('.profiler-totals').click();
+  await tick();
+  assert.equal(find('.profiler-popup .profiler-name').title, '/a');
+  posts[1].finish();
+  await tick();
+  assert.equal(find('.profiler-popup .profiler-name').title, '/a');
+  assert.equal(find('.profiler-totals').getAttribute('aria-expanded'), 'true');
+  assert.equal(find('.profiler-reqs').textContent, '×2');
+  assert.equal(find('.profiler-sql-count'), null);
+  key('Escape');
+  await tick();
+  assert.equal(find('.profiler-popup'), null);
+  assert.ok(find('.profiler-request'));
+  key('Escape');
+  await tick();
+  assert.equal(find('.profiler-request'), null);
+  assert.equal(find('.profiler-totals').getAttribute('aria-expanded'), 'false');
+  find('.profiler-totals').click();
+  await tick();
+  find('.profiler-totals').click();
+  await tick();
+  assert.equal(find('.profiler-request'), null);
+  find('.profiler-totals').click();
+  await tick();
+  assert.equal(window.document.querySelectorAll('.profiler-request').length, 2);
+  window.document.body.click();
+  await tick();
+  assert.equal(find('.profiler-request'), null);
+});
+
+test('opens one popup at a time, dismisses SQL before its popup, and supports controls and shortcuts', async t => {
+  const { posts, window, find, key } = await popup(t, {
+    ids: 'a,b', controls: 'true', collapseResults: 'true', htmlContainer: 'main', startHidden: 'true',
+    horizontalPosition: 'right', verticalPosition: 'bottom', toggleShortcut: 'ctrl+k',
+  }, w => w.document.body.appendChild(w.document.createElement('main')));
+  posts.forEach(request => request.finish());
+  await tick();
+  const container = find('main .profiler-results.profiler-bottom.profiler-right');
+  assert.equal(container.style.display, 'none');
+  key('k', { ctrlKey: true });
+  assert.equal(container.style.display, '');
+  assert.equal(window.sessionStorage.getItem('rack-mini-profiler-start-hidden'), 'false');
+  assert.equal(find('.profiler-totals'), null);
+  assert.equal(find('.profiler-sql-count'), null);
+  const [a, b] = container.querySelectorAll('.profiler-button');
+  a.click();
+  await tick();
+  b.click();
+  await tick();
+  assert.equal(container.querySelectorAll('.profiler-popup').length, 1);
+  assert.equal(find('.profiler-popup .profiler-name').title, '/b');
+  find('.profiler-queries-show').click();
+  await tick();
+  assert.equal(find('.profiler-queries .kwd').textContent, 'SELECT');
+  find('.profiler-close').click();
+  await tick();
+  assert.ok(find('.profiler-popup'));
+  assert.equal(find('.profiler-queries-bg'), null);
+  find('.profiler-queries-show').click();
+  await tick();
+  find('.profiler-queries-bg').click();
+  await tick();
+  assert.ok(find('.profiler-popup'));
+  assert.equal(find('.profiler-queries-bg'), null);
+  find('.profiler-queries-show').click();
+  await tick();
+  key('Escape');
+  await tick();
+  assert.equal(find('.profiler-queries-bg'), null);
+  assert.ok(find('.profiler-popup'));
+  window.document.body.click();
+  await tick();
+  assert.equal(find('.profiler-popup'), null);
+  a.click();
+  await tick();
+  find('.profiler-min-max').click();
+  await tick();
+  assert.ok(container.classList.contains('profiler-min'));
+  assert.equal(find('.profiler-popup'), null);
+  find('.profiler-min-max').click();
+  find('.profiler-clear').click();
+  await tick();
+  assert.equal(find('.profiler-result'), null);
+});
+
+// jsdom does not implement native modal dialogs or their focus restoration.
+function dialogSupport(window) {
+  window.HTMLDialogElement.prototype.showModal = function () {
+    this.trigger = window.document.activeElement;
+    this.open = true;
+    this.querySelector('button').focus();
+  };
+  window.HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+    this.trigger.focus();
+  };
+}
+
+const settings = {
+  enabled: true, backtrace: 'normal', advanced: false, parameter: 'profile', scriptName: '/app',
+  commands: { skip: 'Skip profiling for this request.' },
+};
+
+test('more loads session settings without replay, updates backtraces and runs only the selected GET', async t => {
+  const calls = [];
+  const { window, posts, find, key, click } = await popup(t, {
+    ids: 'a', collapseResults: 'true', path: '/app/profiles/',
+  }, w => {
+    dialogSupport(w);
+    w.fetch = async (url, init) => {
+      calls.push({ url: String(url), ...init });
+      if (init.headers['X-Rack-Mini-Profiler']) return new Response('<b>Report</b>', { headers: { 'X-MiniProfiler-Report': '1' } });
+      return Response.json({ ...settings, ...Object.fromEntries(init.body || []) });
+    };
+  });
+  posts[0].finish({ ...page('a'), request_method: 'GET', request_path: '/a', name: '/a?q=one&profile=skip' });
+  await tick();
+  await click('.profiler-totals');
+  const trigger = await click('.profiler-more-actions');
+  assert.ok(find('dialog[open]'));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/app/profiles/settings');
+  assert.equal(calls[0].method, 'GET');
+  assert.equal(find('[aria-label="Trace detail"] [aria-pressed=true]').textContent, 'normal');
+  assert.equal(find('dialog option[value=env]'), null);
+  await click('.profiler-commands');
+  assert.equal(find('.profiler-command-list code').textContent, '?profile=skip');
+  assert.equal(find('dialog a'), null);
+  await click('.profiler-more-header button');
+  assert.equal(calls.length, 1);
+  await click('[aria-label="Trace detail"] button:last-child');
+  assert.equal(calls[1].url, calls[0].url);
+  assert.equal(calls[1].method, 'POST');
+  assert.equal(calls[1].headers['X-Requested-With'], 'XMLHttpRequest');
+  assert.equal(calls[1].body.toString(), 'backtrace=full');
+  assert.equal(find('[aria-label="Trace detail"] [aria-pressed=true]').textContent, 'full');
+  await click('.profiler-run');
+  assert.equal(calls[2].url, 'https://example.test/app/a?q=one');
+  assert.equal(calls[2].headers['X-Rack-Mini-Profiler'], 'trace-exceptions');
+  assert.equal(calls[2].headers['X-Requested-With'], undefined);
+  assert.equal(calls[2].mode, 'same-origin');
+  assert.equal(calls[2].redirect, 'error');
+  assert.equal(find('dialog pre').textContent, '<b>Report</b>');
+  assert.equal(find('dialog b'), null);
+  find('dialog pre').dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+  find('dialog').click();
+  await tick();
+  assert.ok(find('dialog pre'));
+  await click('.profiler-more-header button');
+  assert.ok(find('dialog select'));
+  key('Escape');
+  await tick();
+  assert.equal(find('dialog'), null);
+  assert.ok(find('.profiler-popup'));
+  assert.equal(window.document.activeElement, trigger);
+  assert.equal(window.location.href, 'https://example.test/');
+});
+
+test('backtrace hints preview without saving and Off skips capture without disabling profiling', async t => {
+  const writes = [];
+  const { posts, find, click, window } = await popup(t, { ids: 'a' }, w => {
+    dialogSupport(w);
+    w.fetch = async (url, { body }) => {
+      if (body) writes.push(body.toString());
+      return Response.json({ ...settings, ...Object.fromEntries(body || []) });
+    };
+  });
+  posts[0].finish();
+  await tick();
+  await click('.profiler-request');
+  await click('.profiler-more-actions');
+  const capture = '[aria-label="SQL backtraces"]';
+  const detail = '[aria-label="Trace detail"]';
+  const full = find(`${detail} button:last-child`);
+  const hint = find('.profiler-trace-hint');
+  assert.match(hint.textContent, /applies.*filters/);
+  full.dispatchEvent(new window.MouseEvent('mouseenter'));
+  await tick();
+  assert.match(hint.textContent, /entire stack/);
+  full.dispatchEvent(new window.MouseEvent('mouseleave'));
+  await tick();
+  assert.match(hint.textContent, /applies.*filters/);
+  full.focus();
+  await tick();
+  assert.equal(hint.textContent, full.getAttribute('aria-description'));
+  assert.deepEqual(writes, []);
+  await click(`${detail} button:last-child`);
+  await click(`${capture} button:first-child`);
+  assert.equal(find(`${capture} [aria-pressed=true]`).textContent, 'off');
+  assert.match(hint.textContent, /keeps SQL timings/);
+  assert.equal(find(detail), null);
+  await click(`${capture} button:last-child`);
+  assert.equal(find(`${detail} [aria-pressed=true]`).textContent, 'full');
+  assert.deepEqual(writes, ['backtrace=full', 'backtrace=none', 'backtrace=full']);
+});
+
+test('more rejects ordinary text responses instead of showing them as reports', async t => {
+  const { posts, find, click } = await popup(t, { ids: 'a' }, w => {
+    dialogSupport(w);
+    w.fetch = async (url, init) => {
+      if (!init.headers['X-Rack-Mini-Profiler']) return Response.json({ ...settings, scriptName: '/' });
+      return new Response('App response', { status: 403 });
+    };
+  });
+  posts[0].finish({ ...page('a'), request_path: '/a', request_method: 'GET' });
+  await tick();
+  await click('.profiler-request');
+  await click('.profiler-more-actions');
+  assert.equal(find('dialog code').textContent, 'GET /a');
+  await click('.profiler-run');
+  assert.match(find('dialog [role=alert]').textContent, /No report/);
+  assert.equal(find('dialog pre'), null);
+});
+
+test('more does not offer to enable profiling when the app has disabled it globally', async t => {
+  const { posts, find, click } = await popup(t, { ids: 'a' }, w => {
+    dialogSupport(w);
+    w.fetch = async () => Response.json({ ...settings, globallyEnabled: false, enabled: false });
+  });
+  posts[0].finish();
+  await tick();
+  await click('.profiler-request');
+  await click('.profiler-more-actions');
+  assert.match(find('dialog').textContent, /Disabled by the application/);
+  assert.doesNotMatch(find('dialog').textContent, /Enable|profile=enable/);
+});
+
+test('more recovers from errors and never offers to replay a POST', async t => {
+  let calls = 0;
+  const { posts, find, click } = await popup(t, { ids: 'a' }, w => {
+    dialogSupport(w);
+    w.fetch = async () => ++calls === 2 ? Response.json(settings) : new Response('Unavailable', { status: 403 });
+  });
+  posts[0].finish({ ...page('a'), request_path: '/a', request_method: 'POST' });
+  await tick();
+  await click('.profiler-request');
+  await click('.profiler-more-actions');
+  assert.ok(find('dialog [role=alert]'));
+  await click('dialog [role=alert] button');
+  assert.equal(find('dialog [role=alert]'), null);
+  assert.equal(find('.profiler-run'), null);
+  await click('dialog .profiler-setting button');
+  assert.match(find('dialog [role=alert]').textContent, /save/);
+  assert.equal(find('dialog .profiler-setting button').textContent, 'Disable');
+  await click('dialog .profiler-close');
+  assert.equal(find('dialog'), null);
+  assert.ok(find('.profiler-popup'));
+});
+
+test('evicting a request aborts pending dialog work and releases the modal', async t => {
+  let signal;
+  const { posts, find, click } = await popup(t, { ids: 'a,b', maxTraces: '1' }, w => {
+    dialogSupport(w);
+    w.fetch = (url, init) => {
+      signal = init.signal;
+      return new Promise((resolve, reject) => signal.addEventListener('abort', reject));
+    };
+  });
+  posts[0].finish();
+  await tick();
+  await click('.profiler-request');
+  await click('.profiler-more-actions');
+  assert.ok(find('dialog [role=status]'));
+  posts[1].finish();
+  await tick();
+  assert.equal(signal.aborted, true);
+  assert.equal(find('dialog'), null);
+});
+
+test('observes local fetch and XHR once across reloads and restores the host methods on cleanup', async t => {
+  let send;
+  const response = new Response('body', { headers: { 'X-MiniProfiler-Ids': 'a, b' } });
+  const promise = Promise.resolve(response);
+  const fetch = () => promise;
+  const { window, posts, find } = await popup(t, {}, w => {
+    w.fetch = fetch;
+    send = w.XMLHttpRequest.prototype.send;
+  });
+  const script = find('#mini-profiler');
+  script.replaceWith(script.cloneNode());
+  window.eval(bundle);
+  const api = window.MiniProfiler;
+  assert.equal(window.fetch('/'), promise);
+  assert.equal(await (await promise).text(), 'body');
+  const xhr = new window.XMLHttpRequest();
+  xhr.open('GET', '/posts');
+  xhr.headers['X-MiniProfiler-Ids'] = 'b,c';
+  xhr.send();
+  xhr.finish();
+  xhr.responseURL = 'https://other.test/posts';
+  xhr.headers['X-MiniProfiler-Ids'] = 'other';
+  xhr.send();
+  xhr.finish();
+  assert.deepEqual(posts.map(request => request.params.get('id')), ['a', 'b', 'c']);
+  posts[0].finish('hidden');
+  posts[1].finish(null, 404);
+  api.fetchResultsExposed(['a', 'b']);
+  assert.deepEqual([...api.fetchingIds], ['c', 'b']);
+  assert.equal(find('.profiler-result'), null);
+  api.cleanUp();
+  assert.equal(window.fetch, fetch);
+  assert.equal(window.XMLHttpRequest.prototype.send, send);
+  assert.equal(find('.profiler-results'), null);
+  assert.equal(find('link[rel=stylesheet]'), null);
+});
+
+test('observes early AJAX and manual ids before load without losing navigation timings', async t => {
+  const { window, posts, api, find } = await popup(t, { ids: 'start', currentId: 'start' }, w => {
+    Object.defineProperty(w.document, 'readyState', { value: 'interactive' });
+    w.document.getElementById('mini-profiler').nonce = 'nonce-value';
+    w.fetch = async () => new Response('ok', { headers: { 'X-MiniProfiler-Ids': 'early,start' } });
+  });
+  assert.equal(find('link').nonce, 'nonce-value');
+  await window.fetch('/early');
+  api.fetchResultsExposed(['manual']);
+  const xhr = new window.XMLHttpRequest();
+  xhr.open('GET', '/early-xhr');
+  xhr.headers['X-MiniProfiler-Ids'] = 'early-xhr';
+  xhr.send();
+  xhr.finish();
+  assert.equal(posts.length, 0);
+  window.performance.timing = { toJSON: () => ({ loadEventEnd: 123 }) };
+  window.dispatchEvent(new window.Event('load'));
+  await tick();
+  assert.deepEqual(posts.map(post => post.params.get('id')), ['start', 'early', 'manual', 'early-xhr']);
+  assert.equal(posts[0].params.get('clientPerformance[timing][loadEventEnd]'), '123');
+});
+
+test('route changes discard queued ids before load but preserve downloads started by an SPA', async t => {
+  const { window, api, posts, find } = await popup(t, { ids: 'previous' }, w => {
+    Object.defineProperty(w.document, 'readyState', { value: 'interactive' });
+  });
+  api.pageTransition();
+  api.fetchResultsExposed(['next']);
+  window.dispatchEvent(new window.Event('load'));
+  await tick();
+  assert.deepEqual(posts.map(post => post.params.get('id')), ['next']);
+  api.pageTransition();
+  assert.deepEqual([...api.fetchingIds], ['next']);
+  posts[0].finish();
+  await tick();
+  assert.equal(find('.profiler-name').textContent, '/next');
+  api.fetchResultsExposed(['pending']);
+  api.pageTransition({ cancelPending: true });
+  assert.deepEqual([...api.fetchingIds], []);
+});
+
+test('shortcut honors stored visibility, modifier order and typing in host forms', async t => {
+  const { window, find, key } = await popup(t, { toggleShortcut: 'Ctrl + Alt + P', startHidden: 'true' }, w => {
+    w.sessionStorage.setItem('rack-mini-profiler-start-hidden', 'false');
+  });
+  const modifiers = { ctrlKey: true, altKey: true };
+  const input = window.document.body.appendChild(window.document.createElement('input'));
+  input.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'p', bubbles: true, ...modifiers }));
+  assert.equal(find('.profiler-results').style.display, '');
+  key('p', modifiers);
+  assert.equal(find('.profiler-results').style.display, 'none');
+});
+
+test('late Fetch and XHR responses from a previous SPA route cannot repopulate the badge', async t => {
+  let resolve;
+  const { window, posts, api, find } = await popup(t, {}, w => {
+    w.fetch = () => new Promise(done => { resolve = done; });
+  });
+  const fetch = window.fetch('/old');
+  const xhr = new window.XMLHttpRequest();
+  xhr.open('GET', '/old-xhr');
+  xhr.headers['X-MiniProfiler-Ids'] = 'old-xhr';
+  xhr.send();
+  api.pageTransition();
+  resolve(new Response('ok', { headers: { 'X-MiniProfiler-Ids': 'old-fetch' } }));
+  xhr.finish();
+  assert.equal(await (await fetch).text(), 'ok');
+  for (const post of posts) post.finish();
+  await tick();
+  assert.equal(find('.profiler-button'), null);
+
+  // Rack can include unviewed ids again in the next response.
+  xhr.open('GET', '/new');
+  xhr.headers['X-MiniProfiler-Ids'] = 'new,old-fetch,old-xhr';
+  xhr.send();
+  xhr.finish();
+  posts.at(-1).finish();
+  await tick();
+  assert.equal(find('.profiler-request .profiler-name').textContent, '/new');
+  assert.deepEqual([...api.fetchingIds], []);
+});
+
+test('Turbo hover prefetch stays hidden until a visit, including redirects and pending downloads', async t => {
+  let response;
+  const { window, posts, find } = await popup(t, { ids: 'old', turboPermanent: 'true' }, w => {
+    w.fetch = async () => response;
+  });
+  const dispatch = (name, detail) => window.document.dispatchEvent(new window.CustomEvent(`turbo:${name}`, { detail }));
+  posts[0].finish();
+  for (const id of ['redirect', 'pending']) {
+    const url = `https://example.test/${id}`;
+    response = { url: `${url}/final`, headers: new Headers({ 'X-MiniProfiler-Ids': id }) };
+    await window.fetch(url, { headers: { 'X-Sec-Purpose': 'prefetch' } });
+    const post = posts.at(-1);
+    assert.equal(post.params.get('id'), id);
+    if (id === 'redirect') post.finish();
+    dispatch('before-fetch-response', { fetchResponse: { response } });
+    await tick();
+    assert.equal(window.document.querySelectorAll('.profiler-request').length, 1);
+    assert.notEqual(find('.profiler-name').textContent, `/${id}`);
+    dispatch('before-visit', { url: id === 'redirect' ? url : response.url });
+    if (id === 'pending') post.finish();
+    await tick();
+    assert.equal(find('.profiler-name').textContent, `/${id}`);
+  }
+  assert.equal(posts.length, 3);
+});
+
+test('Turbolinks reattaches the badge and keeps observing with a persistent head script', async t => {
+  const { window, posts, find } = await popup(t, {}, w => {
+    w.Turbolinks = { supported: true };
+    w.fetch = async () => new Response('ok', { headers: { 'X-MiniProfiler-Ids': 'after' } });
+  });
+  const { document } = window;
+  document.dispatchEvent(new window.Event('turbolinks:before-cache'));
+  assert.equal(find('.profiler-results'), null);
+  document.body.replaceWith(document.createElement('body'));
+  document.dispatchEvent(new window.Event('turbolinks:load'));
+  await window.fetch('/after');
+  posts[0].finish();
+  await tick();
+  assert.equal(find('.profiler-name').textContent, '/after');
+});
+
+test('Turbo keeps a prefetched result while replacing the body', async t => {
+  const { window, posts, find } = await popup(t, { ids: 'old', turboPermanent: 'true' });
+  const { document } = window;
+  const dispatch = (name, detail) => document.dispatchEvent(new window.CustomEvent(`turbo:${name}`, { detail }));
+  const url = 'https://example.test/next';
+  const response = { url, headers: new Headers({ 'X-MiniProfiler-Ids': 'next' }) };
+  posts[0].finish();
+  await tick();
+  window.eval(bundle);
+  assert.equal(find('.profiler-button .profiler-name').textContent, '/old');
+  dispatch('before-fetch-response', { fetchResponse: { response } });
+  posts[1].finish();
+  dispatch('before-visit', { url });
+  dispatch('before-cache');
+  assert.equal(find('.profiler-results'), null);
+  find('link[rel=stylesheet]').remove();
+  document.body.replaceWith(document.createElement('body'));
+  dispatch('load');
+  await tick();
+  assert.ok(find('link[rel=stylesheet]'));
+  assert.equal(find('.profiler-button .profiler-name').textContent, '/next');
+  assert.equal(document.querySelectorAll('.profiler-result').length, 1);
+});
+
+test('closing details returns to the stack, while an outside click collapses both', async t => {
+  const { posts, find, click, window: { document } } = await popup(t, { ids: 'a,b', collapseResults: 'true' });
+  posts[0].finish();
+  await tick();
+  await click('.profiler-totals');
+  await click('.profiler-popup-close');
+  posts[1].finish();
+  await tick();
+  assert.equal(find('.profiler-request'), null);
+
+  const total = await click('.profiler-totals');
+  const first = await click('.profiler-request');
+  await click('.profiler-popup-close');
+  assert.equal(find('.profiler-popup'), null);
+  assert.equal(document.activeElement, first);
+  assert.equal(total.getAttribute('aria-expanded'), 'true');
+  await click('.profiler-request');
+  document.body.click();
+  await tick();
+  assert.equal(find('.profiler-popup'), null);
+  assert.equal(find('.profiler-request'), null);
+  assert.equal(total.getAttribute('aria-expanded'), 'false');
+});
+
+test('Escape returns keyboard focus from SQL to details, then to the row and total', async t => {
+  const { posts, find, click, key, window: { document } } = await popup(t, { ids: 'a,b', collapseResults: 'true' });
+  posts.forEach(request => request.finish());
+  await tick();
+  const total = await click('.profiler-totals');
+  const first = await click('.profiler-request');
+  const sql = await click('.profiler-queries-show');
+  assert.equal(document.activeElement, find('.profiler-close'));
+  find('.profiler-queries-bg').click();
+  await tick();
+  assert.equal(document.activeElement, sql);
+  await click('.profiler-queries-show');
+  for (const target of [sql, first, total]) {
+    key('Escape');
+    await tick();
+    assert.equal(document.activeElement, target);
+  }
+  assert.equal(find('.profiler-request'), null);
+  assert.equal(total.getAttribute('aria-expanded'), 'false');
+});
+
+test('a second response preserves open details and keeps the total on the configured edge', async t => {
+  for (const verticalPosition of ['top', 'bottom']) {
+    const { posts, find, click, window: { document } } = await popup(t, {
+      ids: 'a,b', collapseResults: 'true', verticalPosition,
+    });
+    posts[0].finish();
+    await tick();
+    await click('.profiler-totals');
+    posts[1].finish();
+    await tick();
+    const buttons = [...document.querySelectorAll('.profiler-button')];
+    assert.equal(buttons.at(verticalPosition === 'top' ? 0 : -1), find('.profiler-totals'));
+    assert.equal(find('.profiler-popup .profiler-name').title, '/a');
+    document.body.click();
+    await tick();
+    assert.equal(find('.profiler-popup'), null);
+    assert.equal(find('.profiler-request'), null);
+  }
+});
+
+test('evicting an active trace closes SQL and restores focus without disturbing surviving details', async t => {
+  const { posts, find, click, window: { document } } = await popup(t, {
+    ids: 'a,b,c,d', maxTraces: '2', collapseResults: 'true',
+  });
+  posts[0].finish();
+  posts[1].finish();
+  await tick();
+  const total = await click('.profiler-totals');
+  await click('.profiler-request');
+  await click('.profiler-queries-show');
+  assert.ok(find('.profiler-queries'));
+  posts[2].finish();
+  await tick();
+  assert.equal(find('.profiler-popup'), null);
+  assert.equal(find('.profiler-queries'), null);
+  assert.equal(total.getAttribute('aria-label'), '37.5 ms total, 3 requests');
+  assert.equal(document.activeElement, total);
+  const [, c] = document.querySelectorAll('.profiler-request');
+  c.click();
+  await tick();
+  posts[3].finish();
+  await tick();
+  assert.equal(find('.profiler-popup .profiler-name').title, '/c');
+});
+
+test('explicitly non-collapsed results show named rows and optional counts without a total', async t => {
+  const { posts, find, click, window: { document } } = await popup(t, {
+    ids: 'a,b', collapseResults: 'false', totalSqlCount: 'true',
+  });
+  posts.forEach(request => request.finish());
+  await tick();
+  assert.equal(find('.profiler-totals'), null);
+  assert.equal(find('.profiler-request .profiler-name').textContent, '/a');
+  assert.equal(find('.profiler-request .profiler-sql-count').textContent, '1 SQL');
+  const first = await click('.profiler-request');
+  await click('.profiler-popup-close');
+  assert.equal(find('.profiler-popup'), null);
+  assert.equal(document.querySelectorAll('.profiler-request').length, 2);
+  assert.equal(document.activeElement, first);
+});

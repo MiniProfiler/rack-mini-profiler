@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [ADDED] Change session profiling and SQL backtrace settings or run reports from the **more** dialog without leaving the current page.
+- [ADDED] Copy SQL and full backtraces from the query list. Expand repeated backtrace frames on demand. Click the compact timing badge to inspect one request or expand a list with optional SQL and Redis counts. The timing popup groups its controls in one footer.
+- [BREAKING CHANGE] The Preact UI replaces the old HTML templates, `MiniProfiler.templates` and `vendor.js`. Check custom styles and overrides. The prebuilt assets target Chrome/Edge 111+, Firefox 114+ and Safari 16.4+. Rails apps using `assets_url` need a modern JavaScript compressor such as Terser instead of Uglifier. The gem does not require Node.js at runtime.
 - [BREAKING CHANGE] Replace `Marshal` with JSON serialization in `FileStore`, `RedisStore`, and `MemcacheStore`. Previously stored profiler pages, snapshots, and auth tokens are not migrated and will be ignored/replaced. `FileStore` now writes atomically under SHA-256 hashed filenames (mode `0600`), `RedisStore` namespaces page keys under `-page-`, and custom `Dalli::Client` instances passed to `MemcacheStore` must be configured with `serializer: Rack::MiniProfiler::MemcacheStore::RawSerializer`.
 - [ADDED] `config.default_backtrace_level` (`:normal`, `:none` or `:full`) sets the backtrace level used when no `pp=*-backtrace` override is active. `pp=normal-backtrace` is now sticky when the default is not `:normal`.
 - [FIX] Profile PostgreSQL queries and prepared statements sent through `pg`’s asynchronous API. Time waits inside `pg` result reads and `Connection#block`; waits in pipeline mode are shown separately because a single wait can cover multiple statements.

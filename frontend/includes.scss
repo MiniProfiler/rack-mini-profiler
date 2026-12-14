@@ -1,0 +1,848 @@
+$anchorColor: #394fca;
+$buttonBorderColor: #d9dfea;
+$numberColor: #1c263b;
+$textColor: #344056;
+$mutedColor: #626e81;
+$subtle: #f5f7fb;
+$normalFonts: system-ui, sans-serif;
+$codeFonts: ui-monospace, Consolas, monospace;
+$zindex: 2147483640; // near 32bit max 2147483647
+
+// do some resets
+.mp-snapshots,
+.profiler-result,
+.profiler-queries {
+  color: $textColor;
+  line-height: 1;
+  font-size: 12px;
+
+  pre,
+  code,
+  label,
+  table,
+  tbody,
+  thead,
+  tfoot,
+  tr,
+  th,
+  td {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    font-size: 100%;
+    font: inherit;
+    color: inherit;
+    vertical-align: baseline;
+    background-color: transparent;
+    overflow: visible;
+    max-height: none;
+  }
+  table {
+    border-collapse: collapse;
+    border-spacing: 0;
+  }
+  .profiler-action {
+    all: unset;
+    &:focus-visible {
+      outline: 2px solid $anchorColor;
+    }
+  }
+  .profiler-action,
+  a,
+  a:hover {
+    cursor: pointer;
+    color: $anchorColor;
+  }
+  .profiler-action,
+  a {
+    text-decoration: none;
+    &:hover {
+      text-decoration: underline;
+    }
+  }
+  .custom-fields-title {
+    color: $textColor;
+    font-family: $normalFonts;
+    font-size: 14px;
+  }
+  .ta-left  { text-align: left;  }
+  .ta-right { text-align: right; }
+}
+
+// styles shared between popup view and full view
+.profiler-result {
+  font-family: $normalFonts;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+
+  .profiler-output {
+    overflow-x: auto;
+  }
+
+  .profiler-popup > .profiler-info {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 8px 10px;
+    border-bottom: 1px solid $buttonBorderColor;
+    white-space: nowrap;
+
+    .profiler-name {
+      font-weight: 650;
+      color: $numberColor;
+    }
+    .profiler-name, .profiler-server-time {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .profiler-server-time {
+      margin-left: auto;
+      font-size: 11px;
+      color: $mutedColor;
+    }
+  }
+
+  .profiler-label {
+    color: $textColor;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .profiler-unit {
+    color: $mutedColor;
+  }
+
+  .profiler-output:not([data-show-trivial="true"]) .profiler-trivial,
+  .profiler-output:not([data-show-children="true"]) .profiler-duration-with-children {
+    display: none;
+  }
+
+  .profiler-trivial {
+    td,
+    td * {
+      color: $mutedColor !important;
+    }
+  }
+
+  pre,
+  code {
+    font-family: $codeFonts;
+  }
+
+  .profiler-number {
+    color: $numberColor;
+    display: inline-block;
+  }
+
+  .profiler-timings {
+    width: 100%;
+    th {
+      background-color: $subtle;
+      color: $mutedColor;
+      text-align: right;
+      font-weight: 550;
+      font-size: 11px;
+      &:first-child { text-align: left; }
+    }
+    th,
+    td {
+      padding: 3px 8px;
+      white-space: nowrap;
+    }
+    tbody tr + tr {
+      border-top: 1px solid #eef1f6;
+    }
+    tbody tr:hover {
+      background-color: $subtle;
+    }
+    .profiler-duration {
+      color: $numberColor;
+      text-align: right;
+    }
+    .profiler-indent {
+      letter-spacing: 4px;
+    }
+    .profiler-queries-show {
+      font-weight: 600;
+      .profiler-unit { color: inherit; }
+    }
+  }
+
+  .profiler-timings-summary,
+  .profiler-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 14px;
+    padding: 7px 10px;
+    border-top: 1px solid $buttonBorderColor;
+  }
+  .profiler-timings-summary {
+    color: $mutedColor;
+    strong {
+      font-weight: 600;
+      color: $numberColor;
+    }
+  }
+  .profiler-actions {
+    font-size: 12px;
+    .profiler-snapshots-page-link { margin-left: auto; }
+  }
+
+  .profiler-more {
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 9px;
+    box-shadow: 0 8px 36px #14233f40;
+    background: #fff;
+    color: $textColor;
+    font: inherit;
+    text-align: left;
+    width: min(380px, 94vw);
+    max-height: 90vh;
+    max-height: 90dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    &::backdrop { background: #10182766; }
+    &[data-report="true"] {
+      width: fit-content;
+      min-width: min(380px, 90vw);
+      max-width: min(1100px, 94vw);
+    }
+    strong { color: $numberColor; font-weight: 600; }
+    .profiler-more-header, .profiler-setting {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .profiler-more-header {
+      padding: 10px 14px;
+      border-bottom: 1px solid $buttonBorderColor;
+      background: $subtle;
+      strong { font-size: 14px; }
+      .profiler-close { margin-left: auto; }
+    }
+    .profiler-more-body { padding: 14px; }
+    .profiler-setting {
+      justify-content: space-between;
+      margin-bottom: 10px;
+      .profiler-action, select {
+        box-sizing: border-box;
+        font: inherit;
+        border: 1px solid $buttonBorderColor;
+        border-radius: 5px;
+        background: #fff;
+        color: $textColor;
+        padding: 4px 9px;
+      }
+      .profiler-action:hover { background: $subtle; text-decoration: none; }
+      .profiler-action[aria-pressed] {
+        border-radius: 0;
+        text-transform: capitalize;
+        &:first-child { border-radius: 5px 0 0 5px; }
+        &:last-child { border-radius: 0 5px 5px 0; }
+        & + button { margin-left: -1px; }
+      }
+      .profiler-action[aria-pressed="true"], .profiler-run {
+        color: #fff;
+        background: $anchorColor;
+        border-color: $anchorColor;
+      }
+      .profiler-run:hover { background: $numberColor; }
+      .profiler-action[aria-disabled="true"] { cursor: wait; opacity: 0.7; }
+      select { flex: 1; }
+    }
+    .profiler-more-note { color: $mutedColor; margin-bottom: 12px; }
+    .profiler-trace-hint { min-height: 2.9em; }
+    .profiler-reports { border-top: 1px solid $buttonBorderColor; padding-top: 12px; }
+    code, pre { font-family: $codeFonts; overflow-wrap: anywhere; white-space: pre-wrap; }
+    code { display: block; margin: 4px 0 10px; color: $mutedColor; }
+    pre, .profiler-command-list { padding: 14px; max-height: 70vh; overflow: auto; }
+    .profiler-command-list {
+      max-width: 440px;
+      code { margin: 12px 0 2px; color: $numberColor; font-weight: 600; }
+    }
+    iframe { width: min(1100px, 94vw); height: 75vh; border: 0; display: block; }
+    [role="alert"] { color: #a12626; }
+    [role="alert"] { margin-bottom: 8px; }
+    [role="status"] { color: $mutedColor; }
+  }
+
+  .profiler-queries {
+    overflow-wrap: anywhere;
+    line-height: 1.45;
+
+    .profiler-close { float: right; }
+
+    .profiler-copy-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      &:not(:empty) { margin-bottom: 7px; }
+    }
+    .profiler-copy {
+      border: 1px solid $buttonBorderColor;
+      background: #fff;
+      border-radius: 5px;
+      padding: 2px 7px;
+      font-size: 12px;
+      &:hover { background: $subtle; }
+    }
+    .profiler-stack-trace {
+      // Preserve the final newline when selecting the trace in Chromium.
+      display: inline-block;
+      width: 100%;
+      vertical-align: top;
+      color: $mutedColor;
+      margin-top: 8px;
+    }
+
+    .profiler-toggle-frames {
+      margin-top: 2px;
+      color: $mutedColor;
+      &:hover { color: $anchorColor; }
+      &::before {
+        content: '';
+        display: inline-block;
+        width: 5px;
+        height: 5px;
+        border-right: 1px solid;
+        border-bottom: 1px solid;
+        transform: translateY(-2px) rotate(-45deg);
+        margin-right: 6px;
+      }
+      &[aria-expanded="true"]::before { transform: translateY(-1px) rotate(225deg); }
+    }
+
+    tbody tr {
+      border-bottom: 1px solid #f1f1f1;
+    }
+
+    tr {
+      background-color: #fff;
+    }
+
+    // Mark the selected step without obscuring slow or cached query colors.
+    @media (prefers-reduced-motion: no-preference) {
+      .profiler-query-highlight > td:first-child {
+        animation: profiler-query-marker 650ms ease-out;
+      }
+    }
+
+    tr.slow {
+      background-color: #fee;
+    }
+
+    tr.very-slow {
+      background-color: #fdd;
+    }
+
+    tr.very-very-slow {
+      background-color: #fcc;
+    }
+
+    tr.cached {
+      background-color: #f2f0ef;
+    }
+
+    span.cached {
+      color: #818589;
+    }
+
+    span.cached + pre {
+      display: inline;
+    }
+
+    pre {
+      font-family: $codeFonts;
+      white-space: pre-wrap;
+    }
+
+    th {
+      background-color: $subtle;
+      border-bottom: 1px solid $buttonBorderColor;
+      font-weight: 600;
+      padding: 8px 12px;
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    .profiler-info div {
+      display: block;
+      text-align: right;
+      margin-bottom: 5px;
+    }
+
+    .profiler-gap-info,
+    .profiler-gap-info td {
+      background-color: #edf1f7;
+    }
+    .profiler-gap-info {
+      .profiler-unit {
+        color: #777;
+      }
+      .profiler-info {
+        text-align: right;
+      }
+    }
+    &:not([data-show-trivial="true"]) .profiler-trivial-gaps {
+      display: none;
+    }
+
+    .profiler-trivial-gap-container {
+      text-align: center;
+    }
+
+    // SQL syntax highlighting
+    .lit,
+    .str {
+      color: maroon;
+    }
+    .kwd {
+      color: #00008b;
+    }
+    .com {
+      color: gray;
+    }
+  }
+
+  .profiler-warning,
+  .profiler-warning *,
+  .profiler-warning .profiler-queries-show,
+  .profiler-warning .profiler-queries-show .profiler-unit {
+    color: #f00;
+    &:hover {
+      color: #f00;
+    }
+  }
+
+  .profiler-nuclear {
+    color: #f00;
+    &:hover {
+      color: #f00;
+    }
+    font-weight: bold;
+    padding-right: 2px;
+  }
+}
+
+// ajaxed-in results will be appended to this
+.profiler-results {
+  z-index: $zindex + 3;
+  position: fixed;
+  display: flex;
+  flex-direction: column;
+  max-height: 100vh;
+  max-height: 100dvh;
+  max-width: 100vw;
+
+  $radius: 10px;
+
+  // Only the request rows scroll. Keep the total and any controls reachable,
+  // and position the popup against the fixed container, outside this scroller.
+  .profiler-list {
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
+  .profiler-button,
+  .profiler-controls button {
+    all: unset;
+    box-sizing: border-box;
+
+    &:focus-visible {
+      outline: 2px solid $anchorColor;
+      outline-offset: -2px;
+    }
+  }
+
+  &.profiler-left {
+    .profiler-popup { left: calc(100% + 4px); }
+    .profiler-button {
+      text-align: left;
+    }
+  }
+
+  &.profiler-right {
+    .profiler-popup { right: calc(100% + 4px); }
+    .profiler-button {
+      text-align: right;
+    }
+  }
+
+  .profiler-button {
+    display: flex;
+    width: 100%;
+    max-width: 100vw;
+    white-space: nowrap;
+    font-weight: 650;
+    align-items: center;
+    gap: 6px;
+
+    .profiler-unit, .profiler-name { font-weight: 450; }
+    .profiler-name {
+      flex: 1;
+      text-align: left;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 150px;
+    }
+    .profiler-sql-count, .profiler-redis-count {
+      text-align: right;
+      font-size: 11px;
+      min-width: 46px;
+    }
+    .profiler-sql-count { margin-left: auto; }
+    .profiler-redis-count { min-width: 52px; }
+  }
+
+  .profiler-request {
+    position: relative;
+    .profiler-duration-milliseconds {
+      min-width: 56px;
+      text-align: right;
+    }
+    .profiler-nuclear { position: absolute; left: 2px; }
+  }
+
+  &.profiler-top {
+    top: 0px;
+    .profiler-popup { top: 2px; }
+
+    &.profiler-left {
+      left: 0px;
+
+      &.profiler-no-controls .profiler-result:last-child .profiler-button,
+      .profiler-controls {
+        border-bottom-right-radius: $radius;
+      }
+
+      .profiler-button,
+      .profiler-controls {
+        border-right: 1px solid $buttonBorderColor;
+      }
+    }
+
+    &.profiler-right {
+      right: 0px;
+
+      &.profiler-no-controls .profiler-result:last-child .profiler-button,
+      .profiler-controls {
+        border-bottom-left-radius: $radius;
+      }
+
+      .profiler-button,
+      .profiler-controls {
+        border-left: 1px solid $buttonBorderColor;
+      }
+    }
+  }
+
+  &.profiler-bottom {
+    bottom: 0px;
+    .profiler-popup { bottom: 2px; }
+
+    &.profiler-left {
+      left: 0px;
+
+      &.profiler-no-controls .profiler-result:first-child .profiler-button,
+      .profiler-controls {
+        border-top-right-radius: $radius;
+      }
+
+      .profiler-button,
+      .profiler-controls {
+        border-right: 1px solid $buttonBorderColor;
+      }
+    }
+
+    &.profiler-right {
+      right: 0px;
+
+      &.profiler-no-controls .profiler-result:first-child .profiler-button,
+      .profiler-controls {
+        border-top-left-radius: $radius;
+      }
+
+      .profiler-button,
+      .profiler-controls {
+        border-left: 1px solid $buttonBorderColor;
+      }
+    }
+  }
+
+  .profiler-button,
+  .profiler-controls {
+    z-index: $zindex;
+    border-bottom: 1px solid $buttonBorderColor;
+    background-color: #fff;
+    padding: 2px 7px;
+    text-align: right;
+    cursor: pointer;
+
+    &:hover { background-color: $subtle; }
+    &.profiler-button-active {
+      background-color: $numberColor;
+
+      .profiler-number,
+      .profiler-nuclear,
+      .profiler-name {
+        color: #fff;
+      }
+      .profiler-unit {
+        color: #fff;
+        font-weight: normal;
+      }
+    }
+  }
+
+  .profiler-totals {
+    .profiler-chevron {
+      width: 5px;
+      height: 5px;
+      border-right: 1.5px solid $mutedColor;
+      border-bottom: 1.5px solid $mutedColor;
+      transform: translateY(-1px) rotate(45deg);
+      margin: 0 2px;
+    }
+    &[aria-expanded="true"] .profiler-chevron {
+      transform: translateY(1px) rotate(225deg);
+    }
+    &.profiler-stack-toggle[aria-expanded="true"] { background-color: $subtle; }
+  }
+
+  &.profiler-bottom .profiler-totals {
+    .profiler-chevron { transform: translateY(1px) rotate(225deg); }
+    &[aria-expanded="true"] .profiler-chevron { transform: translateY(-1px) rotate(45deg); }
+  }
+
+  .profiler-controls {
+    padding-block: 4px;
+    color: $textColor;
+    font-size: 12px;
+    font-family: $codeFonts;
+    cursor: default;
+    text-align: center;
+
+    button {
+      border-right: 1px solid $mutedColor;
+      padding-right: 5px;
+      margin-right: 5px;
+      cursor: pointer;
+    }
+
+    button:last-child {
+      border-right: none;
+    }
+  }
+
+  .profiler-popup {
+    box-sizing: border-box;
+    width: max-content;
+    z-index: $zindex + 1;
+    position: absolute;
+    background-color: #fff;
+    border: 1px solid $buttonBorderColor;
+    border-radius: 9px;
+    box-shadow: 0 4px 22px #14233f26, 0 1px 4px #14233f12;
+    text-align: left;
+    overflow: auto;
+    overscroll-behavior: contain;
+    max-width: min(800px, 100vw - 100% - 9px);
+    max-height: calc(100vh - 7px);
+    max-height: calc(100dvh - 7px);
+
+    .profiler-label { max-width: 275px; }
+    .profiler-actions { position: sticky; bottom: 0; background: #fff; }
+    > .profiler-info {
+      position: sticky;
+      top: 0;
+      background: #fff;
+      align-items: center;
+      padding-block: 4px;
+    }
+    .profiler-popup-close {
+      padding: 0 6px;
+      font-size: 18px;
+      line-height: 26px;
+      color: $textColor;
+      &:hover { background: $subtle; text-decoration: none; }
+    }
+  }
+
+  @media (max-width: 840px) {
+    &.profiler-left .profiler-popup,
+    &.profiler-right .profiler-popup {
+      position: fixed;
+      left: 5px;
+      right: 5px;
+      max-width: none;
+      width: auto;
+      max-height: calc(100vh - 34px);
+      max-height: calc(100dvh - 34px);
+    }
+    .profiler-popup .profiler-label { max-width: min(275px, 42vw); }
+    .profiler-actions { gap: 4px 10px; }
+    &.profiler-top .profiler-popup { top: 29px; }
+    &.profiler-bottom .profiler-popup { bottom: 29px; }
+  }
+
+  @media (max-width: 500px) {
+    .profiler-popup .profiler-timings {
+      td, th { padding-inline: 4px; }
+      .profiler-label { max-width: clamp(110px, 100vw - 272px, 42vw); }
+    }
+    .profiler-popup .profiler-server-time { max-width: 35%; }
+    .profiler-queries {
+      th, td { padding: 7px; }
+      .profiler-copy { padding-inline: 5px; }
+    }
+  }
+
+  .profiler-queries {
+    z-index: $zindex + 3;
+    position: fixed;
+    inset: min(30px, 3vw);
+    border-radius: 9px;
+    overflow: auto;
+    background-color: #fff;
+
+    table {
+      width: 100%;
+    }
+
+    th {
+      position: sticky;
+      top: 0;
+    }
+  }
+
+  &.profiler-min .profiler-result {
+    display: none;
+  }
+
+  &.profiler-min .profiler-controls button {
+    display: none;
+  }
+
+  &.profiler-min:hover .profiler-controls .profiler-min-max,
+  &.profiler-min:focus-within .profiler-controls .profiler-min-max {
+    display: block;
+  }
+
+  &.profiler-min .profiler-controls .profiler-min-max {
+    border-right: none;
+    padding: 0px;
+    margin: 0px;
+  }
+
+  @media print {
+    display: none;
+  }
+}
+
+// popup results' queries will be displayed in front of this
+.profiler-queries-bg {
+  z-index: $zindex + 2;
+  background: #000;
+  opacity: 0.7;
+  position: fixed;
+  inset: 0;
+}
+
+// used when viewing a shared, full page result
+.profiler-result-full {
+  .profiler-result {
+    max-width: 950px;
+    margin: 30px auto;
+
+    .profiler-popup {
+      .profiler-info {
+        font-size: 20px;
+        .profiler-server-time { font-size: 14px; }
+      }
+
+      .profiler-timings {
+        td,
+        th {
+          padding-left: 8px;
+          padding-right: 8px;
+        }
+        th {
+          padding-bottom: 7px;
+        }
+        td {
+          font-size: 14px;
+          padding-bottom: 4px;
+
+          &:first-child {
+            padding-left: 10px;
+          }
+        }
+
+        .profiler-label {
+          max-width: 550px;
+        }
+      }
+    }
+
+    .profiler-queries {
+      margin: 25px 0;
+      table {
+        width: 100%;
+      }
+      th {
+        font-size: 16px;
+        color: $textColor;
+        line-height: 20px;
+      }
+
+      td {
+        padding: 15px 10px;
+        text-align: left;
+      }
+
+      .profiler-info div {
+        text-align: right;
+        margin-bottom: 5px;
+      }
+    }
+  }
+}
+
+@keyframes profiler-query-marker {
+  0%, 20% { box-shadow: inset 3px 0 $anchorColor; }
+  100% { box-shadow: inset 3px 0 transparent; }
+}
+
+.mp-snapshots {
+  font-family: $normalFonts;
+  font-size: 16px;
+
+  .snapshots-table {
+    thead {
+      background: #6a737c;
+      color: #ffffff;
+    }
+    th, td {
+      padding: 5px 10px;
+      box-sizing: border-box;
+      &:not(.request-group) {
+        text-align: center;
+      }
+    }
+    th {
+      border-right: 1px solid #ffffff;
+    }
+  }
+}

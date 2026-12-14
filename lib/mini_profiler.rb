@@ -3,6 +3,7 @@
 require 'cgi'
 require 'json'
 require 'erb'
+require 'rack'
 
 require 'mini_profiler/timer_struct'
 require 'mini_profiler/storage'
@@ -206,6 +207,8 @@ module Rack
         file_name = path.sub(@config.base_url_path, '')
 
         case file_name
+        when 'settings'
+          return serve_settings(env, client_settings)
         when 'results'
           return serve_results(env)
         when 'snapshots'
@@ -391,6 +394,11 @@ module Rack
 
       if flamegraph && matches_action?("flamegraph", env)
         body.close if body.respond_to? :close
+        # The in-page viewer needs only the sampled data, not a second HTML page.
+        if env['HTTP_ACCEPT'] == 'application/vnd.rack-mini-profiler+json'
+          headers = REPORT_HEADERS.merge(Rack::CONTENT_TYPE => 'application/json')
+          return client_settings.handle_cookie([200, headers, [JSON.generate(flamegraph)]])
+        end
         return client_settings.handle_cookie(self.flamegraph(flamegraph, path, env))
       elsif flamegraph # async-flamegraph
         page_struct[:has_flamegraph] = true
@@ -597,7 +605,9 @@ module Rack
     end
 
     def text_result(body, status: 200, headers: nil)
-      headers = (headers || {}).merge(Rack::CONTENT_TYPE => 'text/plain; charset=utf-8')
+      headers = (headers || {}).merge(REPORT_HEADERS)
+      headers.delete(Rack::CONTENT_LENGTH)
+      headers[Rack::CONTENT_TYPE] = 'text/plain; charset=utf-8'
       [status, headers, [body]]
     end
 

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Request playground · Rack Mini Profiler</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/demo.css">
+    <script type="module" src="/demo.js"></script>
+  </head>
+  <body>
+    <main id="demo">
+      <header>
+        <strong>
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24">
+            <circle cx="12" cy="14" r="8.5"/><path d="M10 1.5h4M12 2v3m7 2 2-2m-9 9 4-4"/>
+          </svg>
+          Rack Mini Profiler
+        </strong>
+        <nav><a href="/mini-profiler-resources/snapshots">Snapshots</a><a href="/?pp=help">Help</a></nav>
+      </header>
+
+      <h1>Request playground</h1>
+      <p>Send AJAX requests, then click the timing badge in the top left to inspect the stack.</p>
+      <p id="warning" role="alert" hidden>Profiler not running. <a href="/?pp=enable">Enable profiling and reload</a></p>
+
+      <fieldset disabled>
+        <legend>Send AJAX requests</legend>
+        <div class="bar">
+          <h2>Send a request</h2>
+          <div class="transport">
+            <label><input type="radio" name="transport" value="Fetch" checked>Fetch</label>
+            <label><input type="radio" name="transport" value="XHR">XHR</label>
+          </div>
+        </div>
+        <div class="requests">
+          <button data-path="/ajax/unread">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 10-13h-8z"/></svg>
+            Notifications<small>2 Redis reads · ~8 ms</small>
+          </button>
+          <button data-path="/ajax/topics">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>
+            Latest topics<small>3 SQL + 1 Redis · ~50 ms</small>
+          </button>
+          <button data-path="/ajax/slow">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            Slow SQL<small>60, 300 and 500 ms</small>
+          </button>
+        </div>
+        <div class="batch">
+          <strong>Mixed traffic</strong>
+          <button data-count="5">Send 5</button>
+          <button data-count="20">Send 20</button>
+          <button id="repeat" aria-pressed="false">Start 1/sec</button>
+        </div>
+      </fieldset>
+
+      <div class="bar log-heading">
+        <h2>Recent requests</h2>
+        <span id="status" role="status"></span>
+        <button id="clear">Clear all</button>
+      </div>
+      <div class="log">
+        <table>
+          <thead><tr><th>Request</th><th>Sent via</th><th>Browser time</th><th>Profile</th></tr></thead>
+          <tbody id="history"></tbody>
+        </table>
+        <p id="empty">No AJAX requests yet. The badge starts with a recorded Discourse page.</p>
+      </div>
+      <footer>
+        <span>SQL and Redis timings are simulated. <kbd>Alt</kbd> + <kbd>P</kbd> toggles the badge.</span>
+        <a href="/">Reload Discourse sample</a>
+      </footer>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,113 @@
+body {
+  margin: 0;
+  background: #f6f8fb;
+  color: #1c263b;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+
+/* Keep host styles out of the profiler itself. */
+#demo {
+  max-width: 800px;
+  margin: 0 auto;
+  padding: 42px 24px;
+  --border: #dbe1ec;
+  --muted: #606d83;
+  --blue: #394fca;
+}
+
+#demo header, #demo header strong, #demo nav, #demo .bar, #demo .batch, #demo footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#demo header, #demo footer { justify-content: space-between; }
+#demo header { border-bottom: 1px solid var(--border); padding-bottom: 18px; font-size: 16px; }
+#demo nav { font-size: 14px; gap: 18px; }
+#demo svg { fill: none; stroke: var(--blue); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#demo h1 { margin: 36px 0 6px; font-size: 30px; letter-spacing: -.04em; line-height: 1.2; }
+#demo h2 { font-size: 16px; margin: 0; letter-spacing: -.02em; }
+#demo p { margin: 0; color: var(--muted); }
+#demo a { color: var(--blue); text-decoration: none; }
+#demo a:hover { text-decoration: underline; }
+#demo #warning { margin-top: 12px; color: #a82e29; }
+
+#demo fieldset, #demo .log {
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 2px 5px #1c263b06;
+}
+#demo fieldset { min-width: 0; margin: 24px 0 30px; padding: 20px; }
+#demo legend { position: absolute; clip-path: inset(50%); }
+#demo button {
+  cursor: pointer;
+  border: 1px solid var(--border);
+  background: #fff;
+  font: inherit;
+  font-weight: 550;
+  padding: 6px 13px;
+  color: inherit;
+  border-radius: 7px;
+}
+#demo button:hover { border-color: #9ba9e5; background: #f6f8ff; }
+#demo button:active { background: #edf0ff; }
+#demo button:disabled { cursor: default; opacity: .6; }
+#demo .transport { margin-left: auto; display: flex; background: #eff2f7; border-radius: 8px; padding: 3px; }
+#demo label { position: relative; cursor: pointer; font-size: 13px; font-weight: 550; color: var(--muted); padding: 3px 14px; }
+#demo input { position: absolute; opacity: 0; margin: 0; }
+#demo label:has(:checked) { color: var(--blue); background: white; border-radius: 5px; box-shadow: 0 1px 3px #24365825; }
+#demo label:has(:focus-visible) { outline: 2px solid var(--blue); }
+#demo .requests { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 18px 0; }
+#demo .requests button { text-align: left; padding: 15px; font-size: 15px; font-weight: 650; }
+#demo .requests svg { display: block; width: 21px; height: 21px; margin-bottom: 10px; }
+#demo .requests button:first-child svg { stroke: #00866f; }
+#demo .requests button:last-child svg { stroke: #c44a36; }
+#demo small { display: block; color: var(--muted); font: 400 13px/1.6 system-ui, sans-serif; }
+#demo .batch { border-top: 1px solid #e9edf4; padding-top: 16px; flex-wrap: wrap; }
+#demo .batch strong { margin-right: auto; font-weight: 550; }
+#demo #repeat { color: var(--blue); min-width: 112px; }
+#demo #repeat[aria-pressed=true] { color: #fff; background: var(--blue); border-color: var(--blue); }
+
+#demo .log-heading { margin-bottom: 10px; }
+#demo #status, #demo footer { font-size: 13px; color: var(--muted); }
+#demo #clear { margin-left: auto; color: var(--blue); font-size: 13px; border: 0; background: none; padding: 6px 0 6px 6px; }
+#demo #clear:hover { text-decoration: underline; }
+#demo .log { overflow: auto; max-height: 310px; }
+#demo table { width: 100%; border-spacing: 0; text-align: left; font-size: 13px; font-variant-numeric: tabular-nums; }
+#demo th, #demo td { padding: 9px 16px; white-space: nowrap; }
+#demo th { position: sticky; top: 0; color: var(--muted); background: #fafbfd; font-weight: 550; border-bottom: 1px solid var(--border); }
+#demo th:first-child { width: 45%; }
+#demo td:first-child { font-family: ui-monospace, monospace; }
+#demo tr + tr td { border-top: 1px solid #edf0f6; }
+#demo tr:hover { background: #fafbfd; }
+#demo :is(th, td):nth-child(n+3) { text-align: right; }
+#demo #empty { padding: 34px 12px; text-align: center; }
+#demo footer { margin-top: 15px; flex-wrap: wrap; }
+#demo kbd { font: inherit; background: white; border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; }
+
+/* Leave space for the expanded profiler while sending requests. */
+@media (min-width: 1080px) {
+  #demo { margin-left: max(340px, (100% - 848px) / 2); }
+}
+
+@media (max-width: 640px) {
+  #demo { padding: 38px 14px 24px; }
+  #demo header { font-size: 14px; }
+  #demo nav { gap: 10px; font-size: 12px; }
+  #demo h1 { margin-top: 22px; font-size: 25px; }
+  #demo h2 { font-size: 14px; }
+  #demo fieldset { padding: 12px; margin: 16px 0; }
+  #demo .requests { grid-template-columns: 1fr; gap: 8px; margin: 12px 0; }
+  #demo .requests button { padding: 8px 12px; font-size: 14px; }
+  #demo .requests svg { float: left; margin: 10px 12px 0 0; }
+  #demo .batch { padding-top: 10px; gap: 6px; }
+  #demo .batch strong { width: 100%; font-size: 13px; }
+  #demo .batch button { flex: auto; font-size: 13px; padding-inline: 6px; }
+  #demo #repeat { min-width: 0; }
+  #demo th, #demo td { padding: 9px 7px; font-size: 12px; }
+  #demo :is(th, td):nth-child(2) { display: none; }
+  #demo th:first-child { width: auto; }
+  #demo td:first-child { white-space: normal; overflow-wrap: anywhere; }
+  #demo .bar { flex-wrap: wrap; gap: 6px; }
+  #demo #status:not(:empty) { order: 1; width: 100%; }
+}

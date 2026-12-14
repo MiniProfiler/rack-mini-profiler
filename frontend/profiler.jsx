@@ -1,0 +1,229 @@
+import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { formatDuration } from './format.js';
+import { Queries } from './queries.jsx';
+import { TimingDetails } from './timings.jsx';
+
+function redisCount(page) {
+  const redis = page.custom_timing_names?.find(name => name.toLowerCase() === 'redis');
+  return redis ? page.custom_timing_stats?.[redis]?.count || 0 : 0;
+}
+
+function isEscape(event) {
+  return event.key === 'Escape' || event.which === 27;
+}
+
+function Duration({ time }) {
+  return (
+    <span class="profiler-number profiler-duration-milliseconds">
+      {formatDuration(time)} <span class="profiler-unit">ms</span>
+    </span>
+  );
+}
+
+function Counts({ sql, redis }) {
+  return (
+    <>
+      <span class="profiler-number profiler-sql-count">{sql} <span class="profiler-unit">SQL</span></span>
+      {redis != null && (
+        <span class="profiler-number profiler-redis-count">{redis} <span class="profiler-unit">Redis</span></span>
+      )}
+    </>
+  );
+}
+
+function Badge({ page, active, onClick, compact, showCounts, showRedis }) {
+  const name = page.name || '';
+  const sql = page.sql_count || 0;
+  const redis = redisCount(page);
+  const title = showCounts ? `${name} · ${sql} SQL${redis ? ` · ${redis} Redis` : ''}` : name;
+  const variant = compact ? 'profiler-totals' : 'profiler-request';
+  const label = compact && title ? `${formatDuration(page.duration_milliseconds)} ms, ${title}` : undefined;
+  return (
+    <button type="button" aria-expanded={active} aria-label={label} onClick={onClick} title={title}
+      class={`profiler-button ${variant}${active ? ' profiler-button-active' : ''}`}>
+      {page.has_duplicate_sql_timings && <span class="profiler-nuclear" title="Duplicate queries">!</span>}
+      <Duration time={page.duration_milliseconds} />
+      {!compact && <span class="profiler-name">{name}</span>}
+      {!compact && showCounts && <Counts sql={sql} redis={showRedis ? redis : null} />}
+    </button>
+  );
+}
+
+function Popup({ page, options, selection, onShowQueries, onClose, onCloseQueries }) {
+  return (
+    <>
+      <div class="profiler-popup">
+        <TimingDetails page={page} options={options} onShowQueries={onShowQueries} onClose={onClose} />
+      </div>
+      {page.has_sql_timings && selection && (
+        <Queries page={page} selection={selection} onClose={onCloseQueries} />
+      )}
+    </>
+  );
+}
+
+export function FullResult({ page, options }) {
+  const [selection, setSelection] = useState(null);
+  return (
+    <div class="profiler-result">
+      <div class="profiler-popup">
+        <TimingDetails page={page} options={options} onShowQueries={id => setSelection({ id })} />
+      </div>
+      {page.has_sql_timings && <Queries page={page} full selection={selection} />}
+    </div>
+  );
+}
+
+function Totals({ count, time, sql, redis, hasDuplicates, expanded, onClick }) {
+  const title = `${count} requests${sql != null ? ` · ${sql} SQL` : ''}${redis ? ` · ${redis} Redis` : ''}`;
+  return (
+    <div class="profiler-result">
+      <button type="button" class="profiler-button profiler-totals profiler-stack-toggle" aria-expanded={expanded}
+        title={title} aria-label={`${formatDuration(time)} ms total, ${title}`} onClick={onClick}>
+        {hasDuplicates && <span class="profiler-nuclear" title="Duplicate queries">!</span>}
+        <Duration time={time} />
+        <span class="profiler-unit profiler-reqs">×{count}</span>
+        <span class="profiler-chevron" aria-hidden="true" />
+        {expanded && sql != null && <Counts sql={sql} redis={redis} />}
+      </button>
+    </div>
+  );
+}
+
+const empty = { results: [], count: 0, time: 0, sql: 0, redis: 0, expanded: false, active: null, selection: null };
+
+export function Profiler({ ref, container, options }) {
+  const [{ results, count, time, sql, redis, expanded, active, selection }, setState] = useState(empty);
+  const checkEvictedFocus = useRef(false);
+
+  const compact = options.collapseResults && !options.showControls;
+  const stack = compact && count > 1;
+  const showRedis = options.showTotalSqlCount && redis > 0;
+  const bottom = options.renderVerticalPosition === 'bottom';
+  const open = active !== null || (stack && expanded);
+
+  function clear() {
+    checkEvictedFocus.current = false;
+    setState(empty);
+  }
+
+  useImperativeHandle(ref, () => ({
+    clear,
+    // Aggregate every request, but only retain details for the last N traces.
+    add(page, id) {
+      if (!(options.maxTracesToShow > 0)) return;
+      if (container.contains(document.activeElement)) checkEvictedFocus.current = true;
+      setState(previous => {
+        const nextResults = [...previous.results, { page, id }].slice(-options.maxTracesToShow);
+        const keepActive = previous.active !== null && nextResults.some(result => result.id === previous.active);
+        return {
+          ...previous,
+          results: nextResults,
+          count: previous.count + 1,
+          time: previous.time + (page.duration_milliseconds || 0),
+          sql: previous.sql + (page.sql_count || 0),
+          redis: previous.redis + redisCount(page),
+          active: keepActive ? previous.active : null,
+          selection: keepActive ? previous.selection : null,
+        };
+      });
+    },
+  }), [options, container]);
+
+  function select(id) {
+    // Keep a single open request visible when a second response arrives.
+    setState(previous => ({ ...previous, active: id, selection: null, expanded: compact }));
+  }
+
+  function closeDetails() {
+    if (container.contains(document.activeElement)) container.querySelector('.profiler-button-active')?.focus();
+    setState(previous => ({ ...previous, active: null, selection: null, expanded: compact && previous.count > 1 }));
+  }
+
+  function collapse() {
+    if (container.contains(document.activeElement)) container.querySelector('.profiler-totals')?.focus();
+    setState(previous => ({ ...previous, expanded: false, active: null, selection: null }));
+  }
+
+  function openQueries(id, trigger) {
+    setState(previous => ({ ...previous, selection: { id, trigger } }));
+  }
+
+  function closeQueries() {
+    if (container.contains(document.activeElement)) selection?.trigger?.focus();
+    setState(previous => ({ ...previous, selection: null }));
+  }
+
+  function toggleMinimize() {
+    if (container.classList.toggle('profiler-min')) collapse();
+  }
+
+  useLayoutEffect(() => {
+    if (selection && container.contains(document.activeElement)) {
+      container.querySelector('.profiler-queries .profiler-close')?.focus({ preventScroll: true });
+    }
+  }, [selection, container]);
+
+  useLayoutEffect(() => {
+    if (!checkEvictedFocus.current) return;
+    checkEvictedFocus.current = false;
+    if (document.activeElement === document.body && container.style.display !== 'none') {
+      (container.querySelector('.profiler-totals') || container.querySelector('.profiler-button'))?.focus();
+    }
+  }, [results, container]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    function dismiss(event) {
+      if (container.style.display === 'none') return;
+      if (event.type === 'keyup') {
+        if (!isEscape(event)) return;
+        if (selection) closeQueries();
+        else if (active !== null) closeDetails();
+        else collapse();
+      } else if (!event.composedPath().includes(container)) {
+        collapse();
+      }
+    }
+    document.addEventListener('click', dismiss);
+    document.addEventListener('keyup', dismiss);
+    return () => {
+      document.removeEventListener('click', dismiss);
+      document.removeEventListener('keyup', dismiss);
+    };
+  }, [open, selection, active, container]);
+
+  const totals = stack && (
+    <Totals count={count} time={time} sql={options.showTotalSqlCount ? sql : null}
+      redis={showRedis ? redis : null} expanded={expanded}
+      hasDuplicates={results.some(({ page }) => page.has_duplicate_sql_timings)}
+      onClick={() => expanded ? collapse() : setState(previous => ({ ...previous, expanded: true }))} />
+  );
+  return (
+    <>
+      {!bottom && totals}
+      {(!stack || expanded) && (
+        <div class="profiler-list">
+          {results.map(({ page, id }) => (
+            <div class="profiler-result" key={id}>
+              <Badge page={page} compact={compact && count === 1} active={active === id}
+                showCounts={options.showTotalSqlCount} showRedis={showRedis}
+                onClick={() => active === id ? closeDetails() : select(id)} />
+              {active === id && (
+                <Popup page={page} options={options} selection={selection}
+                  onShowQueries={openQueries} onClose={closeDetails} onCloseQueries={closeQueries} />
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {bottom && totals}
+      {options.showControls && (
+        <div class="profiler-controls">
+          <button type="button" class="profiler-min-max" title="Minimize or restore" onClick={toggleMinimize}>m</button>
+          <button type="button" class="profiler-clear" title="Clear results" onClick={clear}>c</button>
+        </div>
+      )}
+    </>
+  );
+}

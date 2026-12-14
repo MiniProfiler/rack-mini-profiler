@@ -10,6 +10,20 @@ env:
   MEMCACHE_SERVERS: localhost:11211
 
 jobs:
+  frontend:
+    name: Profiler frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Check committed assets are up to date
+        run: git diff --exit-code -- lib/html/includes.js lib/html/includes.css lib/mini_profiler/asset_version.rb
+
   build:
     runs-on: ubuntu-latest
     name: Ruby ${{ matrix.ruby }} (Rack ~> ${{ matrix.rack }})

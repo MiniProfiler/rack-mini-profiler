@@ -5,29 +5,33 @@ require 'rack-mini-profiler'
 require 'sinatra'
 require 'sinatra/base'
 
-class SampleStorage < Rack::MiniProfiler::AbstractStore
+class SampleStorage < Rack::MiniProfiler::MemoryStore
   def initialize(args)
+    super
+    @discourse = JSON.parse(File.read(File.join(__dir__, 'data.json')))
     @multipliers = [10, 100, 1000]
     @time_units = [1, 60, 3600, 3600 * 24]
     @time_multipliers = (1..60).to_a
   end
 
-  def load(*args)
-    return @page_struct if @page_struct
-    @data = JSON.parse(File.read(File.expand_path("data.json", __dir__)), symbolize_names: true)
-    @page_struct = Rack::MiniProfiler::TimerStruct::Page.allocate
-    @page_struct.instance_variable_set(:@attributes, @data)
-    @page_struct
-  end
-  alias_method :load_snapshot, :load
-
-  def save(*args)
-  end
-
-  def set_unviewed(*args)
+  # Keep the original Discourse recording on first load. AJAX requests use
+  # their own stored timings and can be opened individually via share links.
+  def load(id)
+    page = super
+    return page unless page && page[:request_path] == '/'
+    # Reports must target the running demo, not the recorded Discourse URL.
+    sample = recording(id)
+    sample[:request_path] = page[:request_path]
+    sample[:request_method] = page[:request_method]
+    sample
   end
 
-  def get_unviewed_ids(*args)
+  def load_snapshot(id, _group_name)
+    recording(id)
+  end
+
+  # Each demo response reports only its own id, even during concurrent bursts.
+  def set_unviewed(_user, _id)
   end
 
   def fetch_snapshots_overview
@@ -58,8 +62,12 @@ class SampleStorage < Rack::MiniProfiler::AbstractStore
 
   private
 
+  def recording(id)
+    Rack::MiniProfiler::TimerStruct::Page.from_hash(@discourse.merge('id' => id))
+  end
+
   def snapshots
-    return @snapshots if @snapshots
+    return @sample_snapshots if @sample_snapshots
     methods = %w[POST GET DELETE PUT PATCH]
     paths = %w[
       topics#index
@@ -70,7 +78,7 @@ class SampleStorage < Rack::MiniProfiler::AbstractStore
       users#index
       /some/fairly/long/path/here
     ]
-    @snapshots = methods.product(paths).map do |method, path|
+    @sample_snapshots = methods.product(paths).map do |method, path|
       create_fake_snapshot(
         methods.sample,
         paths.sample,
@@ -96,6 +104,11 @@ end
 
 Rack::MiniProfiler.config.enable_advanced_debugging_tools = true
 Rack::MiniProfiler.config.storage = SampleStorage
+Rack::MiniProfiler.config.storage_options = { expires_in: 1800, cleanup_cycle: 60 }
+Rack::MiniProfiler.config.show_total_sql_count = true
+Rack::MiniProfiler.config.skip_paths = %w[/demo.css /demo.js /favicon.ico]
+Rack::MiniProfiler.config.backtrace_remove = "#{__dir__}/"
+Rack::MiniProfiler.config.backtrace_includes = [/^sample\.rb:/]
 Rack::MiniProfiler.config.snapshot_hidden_custom_fields += ["application Version"]
 Rack::MiniProfiler.config.storage_failure = ->(e) do
   puts e
@@ -110,32 +123,59 @@ class Rack::MiniProfiler
 end
 
 class Sample < Sinatra::Base
+  set :static, true
   use Rack::MiniProfiler
+
   def fib(n)
     return 1 if n <= 2
     fib(n - 1) + fib(n - 2)
   end
 
   get '/' do
-    help = <<~TEXT
-      To the left of this page there should be a speed
-      badge with data from a real application (Discourse).
-      The data is modified so that it has as many UI elements
-      as possible to make easy and fun to do front-end development.
-      Refreshing this page should be enough to see any changes
-      you make to files in the <code>lib/html</code> directory.
-    TEXT
-    <<~HTML.dup
-      <html>
-        <head></head>
-        <body>
-          <div style="margin: auto; width: 660px; font-family: Arial">
-            <h2>Rack Mini Profiler</h2>
-            <p>#{help.split("\n").join(' ')}</p>
-          </div>
-        </body>
-      </html>
-    HTML
+    File.read(File.join(__dir__, 'index.html'))
+  end
+
+  get '/favicon.ico' do
+    204
+  end
+
+  # Simulate database and cache latency without requiring either service.
+  def query(sql, milliseconds)
+    sleep(milliseconds / 1000.0)
+    Rack::MiniProfiler.record_sql(sql, milliseconds)
+  end
+
+  before '/ajax/*' do
+    Rack::MiniProfiler.authorize_request
+    content_type :json
+  end
+
+  get '/ajax/unread' do
+    Rack::MiniProfiler.step('Read cached notifications') do
+      2.times { Rack::MiniProfiler.counter('redis') { sleep 0.004 } }
+    end
+    JSON.generate(unread: 3)
+  end
+
+  get '/ajax/topics' do
+    Rack::MiniProfiler.step('Load latest topics') do
+      Rack::MiniProfiler.counter('redis') { sleep 0.003 }
+      query('SELECT id, title FROM topics ORDER BY bumped_at DESC LIMIT 20', 25)
+      Rack::MiniProfiler.step('Load authors') do
+        query('SELECT id, username FROM users WHERE id IN (1, 2, 3)', 12)
+      end
+      query('SELECT id, name FROM categories ORDER BY name', 8)
+    end
+    JSON.generate(topics: 20)
+  end
+
+  get '/ajax/slow' do
+    Rack::MiniProfiler.step('Slow queries') do
+      [60, 300, 500].each do |ms|
+        query("SELECT pg_sleep(#{ms / 1000.0})", ms)
+      end
+    end
+    JSON.generate(queries: 3)
   end
 
   get '/test_flamegraph' do
