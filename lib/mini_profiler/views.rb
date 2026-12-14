@@ -31,7 +31,7 @@ module Rack
         path = path = "#{env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME']}#{@config.base_url_path}"
         version = version = MiniProfiler::ASSET_VERSION
         json = json = html_safe_json(result_json)
-        includes = includes = get_profile_script(env)
+        includes = includes = get_profile_script(env, include_ids: false)
         name = name = ERB::Util.html_escape(page_struct[:name])
         duration = duration = page_struct.duration_ms.round(1).to_s
 
@@ -44,7 +44,7 @@ module Rack
       # Use it when:
       # * you have disabled auto append behaviour throught :auto_inject => false flag
       # * you do not want script to be automatically appended for the current page. You can also call cancel_auto_inject
-      def get_profile_script(env, response_headers = {}, absolute_urls: false)
+      def get_profile_script(env, response_headers = {}, absolute_urls: false, include_ids: true)
         if absolute_urls
           origin = request_origin(env)
           return +'' unless origin
@@ -84,7 +84,7 @@ module Rack
          hotwireTurboDriveSupport: @config.enable_hotwire_turbo_drive_support,
         }
 
-        if current && current.page_struct
+        if include_ids && current && current.page_struct
           settings[:ids]       = ids_comma_separated(env)
           settings[:currentId] = current.page_struct[:id]
         else
@@ -160,6 +160,7 @@ module Rack
       def help_commands
         {
           'help' => 'Display this command reference.',
+          'results' => 'Show an interactive HTML profile instead of the app response.',
           'agent' => 'Return a Markdown profile instead of the app response (agent_detail=summary, default or high; high includes raw SQL).',
           'env' => 'Display the Rack environment.',
           'skip' => 'Skip profiling for this request.',

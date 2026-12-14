@@ -117,11 +117,12 @@ module Rack
         rack_file.call(resources_env)
       end
 
+      LIVE_REPORT_ACTIONS = %w[agent results].freeze
       AGENT_DETAILS = %w[summary default high].freeze
       AGENT_HEADERS = { Rack::CACHE_CONTROL => 'no-store', 'x-content-type-options' => 'nosniff' }.freeze
 
       # Keep duplicates visible and reject invalid escapes/UTF-8 rather than scrubbing them.
-      def agent_query(query)
+      def report_query(query)
         params = Hash.new { |hash, key| hash[key] = [] }
         query.split('&').each do |pair|
           key, _, value = pair.partition('=')
@@ -135,26 +136,28 @@ module Rack
         nil
       end
 
-      def live_agent_detail(env, path)
+      def live_report(env, path)
         header = env['HTTP_X_RACK_MINI_PROFILER']
         query = env['QUERY_STRING'].to_s
-        return if header && header != 'agent'
+        return if header && !LIVE_REPORT_ACTIONS.include?(header)
         # Only decode possible matches, including percent-encoded values.
-        return unless header || query.include?('=agent') || query.match?(/=(?:a|ag|age|agen)?%/)
+        return unless header || query.match?(/=(?:agent|results|[a-z]{0,6}%)/)
         return if env['REQUEST_METHOD'] == 'HEAD' || path.start_with?(config.base_url_path) || path == '/rack-mini-profiler/requests'
 
-        params = agent_query(query)
+        params = report_query(query)
         return unless params
         actions = params[config.profile_parameter.to_s]
-        return if actions.empty? && !header
-        return unless actions.empty? || actions == ['agent']
+        action = header || actions.first
+        return unless actions.empty? || actions == [action]
+        return :results if action == 'results'
+        return unless action == 'agent'
 
         details = params['agent_detail']
         detail = env['HTTP_X_RACK_MINI_PROFILER_DETAIL'] || (details.first if details.size == 1)
         AGENT_DETAILS.include?(detail) ? detail : 'default'
       end
 
-      def agent_passthrough?(env, status, headers, body)
+      def report_passthrough?(env, status, headers, body)
         status.to_i == 101 || env['rack.hijack_io'] ||
           (body.respond_to?(:call) && !body.respond_to?(:each)) ||
           headers.keys.any? { |key| key.casecmp?('upgrade') || key.casecmp?('rack.hijack') }
@@ -173,7 +176,7 @@ module Rack
           return error
         end
 
-        params = agent_query(query)
+        params = report_query(query)
         return agent_error(400) unless params
         if params.key?('format')
           formats = params['format']
@@ -219,25 +222,32 @@ module Rack
         [200, AGENT_HEADERS.merge(Rack::CONTENT_TYPE => 'application/json'), [page.to_json]]
       end
 
-      def agent_result_path(env, id, group, format)
+      def result_path(env, id, group = nil, format = nil)
         mount = env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME'].to_s.sub(%r{/+\z}, '')
         path = "#{mount}/#{config.base_url_path.delete_prefix('/')}results"
         return unless path.ascii_only? && path.match?(%r{\A/(?!/)[A-Za-z0-9._~%/-]+\z})
 
-        query = { id: id, format: format }
+        query = { id: id }
+        query[:format] = format if format
         query[:detail] = 'high' if format == 'md'
         query[:group] = group if group
         "#{path}?#{URI.encode_www_form(query)}"
       end
 
+      def html_report(env, page)
+        headers = AGENT_HEADERS.merge(REPORT_HEADERS)
+        headers[Rack::CONTENT_TYPE] = 'text/html; charset=utf-8'
+        [200, headers, [generate_html(page, env, page.to_browser_json)]]
+      end
+
       def markdown_report(env, page, detail, id, group = nil)
         require 'mini_profiler/agent/report'
-        more = agent_result_path(env, id, group, 'md') if id && detail != 'high'
+        more = result_path(env, id, group, 'md') if id && detail != 'high'
         report = Agent::Report.new(page, detail: detail, more: more)
         limit = config.agent_high_max_bytes
         body = report.body(max_bytes: limit)
         unless body
-          url = agent_result_path(env, id, group, 'json') if id
+          url = result_path(env, id, group, 'json') if id
           message = "Report exceeds #{limit} bytes."
           message += " Saved ID: #{id}." if id
           message += " Download #{url} to disk." if url && url.bytesize <= 2048

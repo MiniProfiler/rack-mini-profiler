@@ -194,9 +194,9 @@ module Rack
       # Someone (e.g. Rails engine) could change the SCRIPT_NAME so we save it
       env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME'] = ENV['PASSENGER_BASE_URI'] || env['SCRIPT_NAME']
 
-      agent_detail = live_agent_detail(env, path)
-      # A resolved agent action takes precedence over all legacy substring matches.
-      actions = agent_detail ? {} : env
+      report = live_report(env, path)
+      # An explicit report takes precedence over all legacy substring matches.
+      actions = report ? {} : env
       skip_it = matches_action?('skip', actions) || (
         @config.skip_paths &&
         @config.skip_paths.any? do |p|
@@ -384,7 +384,7 @@ module Rack
         env['HTTP_ACCEPT_ENCODING'] = orig_accept_encoding if config.suppress_encoding
       end
 
-      if agent_detail && agent_passthrough?(env, status, headers, body)
+      if report && report_passthrough?(env, status, headers, body)
         return [status, headers, body]
       end
 
@@ -396,10 +396,10 @@ module Rack
 
       return client_settings.handle_cookie([status, headers, body]) if skip_it
 
-      if agent_detail
+      if report
         begin
           page = finish_page(env, status, start)
-          result = save_agent_report(env, page, agent_detail)
+          result = save_report(env, page, report)
           return client_settings.handle_cookie(result)
         ensure
           body.close if body.respond_to?(:close)
@@ -481,7 +481,10 @@ module Rack
         headers[Rack::CACHE_CONTROL] = "no-store, must-revalidate, private, max-age=0"
       end
 
-      # inject header
+      add_results_path(env, headers, current.page_struct[:id])
+      # Redirects and errors have stored profiles, but never get the badge.
+      return if status >= 300
+
       if headers.is_a? Hash
         headers['x-miniprofiler-ids'] = ids_comma_separated(env)
         headers['x-miniprofiler-flamegraph-path'] = flamegraph_path(env) if current.page_struct[:has_flamegraph]
@@ -699,7 +702,7 @@ module Rack
       @storage.set_unviewed(page[:user], page[:id])
 
       status, headers, body = response
-      return response if status < 200 || status >= 300
+      return response if status < 200
 
       inject_profiler(env, status, headers, body) || response
     rescue Exception => e
@@ -707,7 +710,7 @@ module Rack
       response
     end
 
-    def save_agent_report(env, page, detail)
+    def save_report(env, page, report)
       begin
         @storage.save(page)
         id = page[:id]
@@ -715,9 +718,19 @@ module Rack
         config.storage_failure&.call(e)
       end
 
-      result = markdown_report(env, page, detail, id)
-      result[1]['x-miniprofiler-agent-id'] = id if id
+      if report == :results
+        result = html_report(env, page)
+        add_results_path(env, result[1], id) if id
+      else
+        result = markdown_report(env, page, report, id)
+        result[1]['x-miniprofiler-agent-id'] = id if id
+      end
       result
+    end
+
+    def add_results_path(env, headers, id)
+      path = result_path(env, id)
+      headers['x-miniprofiler-results-path'] = path if path && path.bytesize <= 2048
     end
 
     def rails_route_from_path(path, method)

@@ -427,6 +427,20 @@ end
 
 ### Using in SPA applications
 
+#### Inspecting requests without the badge
+
+To inspect a request **without running it again**, find `X-MiniProfiler-Results-Path` in the response headers in DevTools. Open that path on the same origin, using the same browser session. For example:
+
+```http
+X-MiniProfiler-Results-Path: /mini-profiler-resources/results?id=abc123
+```
+
+This opens the interactive profile of that exact request, including POSTs, redirects and errors, while it remains in storage. Set `Rack::MiniProfiler.config.auto_inject = false` to keep the badge and its automatic result fetches off your app pages. The header still works.
+
+To profile a **new** request, open `/api/books?pp=results` or send `X-Rack-Mini-Profiler: results`. The app runs once, including any side effects. Instead of the application response, you get a standalone HTML profile with the original status recorded in it. Skipped, disabled, discarded or unauthorized requests still return the app response. Normal [authorization](#access-control-in-non-development-environments) applies.
+
+#### Using the badge during navigation
+
 Single page applications built using Ember, Angular or other frameworks need some special care, as routes often change without a full page load.
 
 On route transition always call:
