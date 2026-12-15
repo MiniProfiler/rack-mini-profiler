@@ -1127,6 +1127,20 @@ describe Rack::MiniProfiler do
       expect(data[0][:name]).to eq("GET /explicitly-allowed-html")
     end
 
+    it 'scrubs invalid UTF-8 from raw request paths before grouping snapshots' do
+      get '/path2/a', nil, 'PATH_INFO' => "/path2/a/bad\xFF".b, 'QUERY_STRING' => "q=\xFF".b
+      expect(last_response.status).to eq(200)
+      store = Rack::MiniProfiler.config.storage_instance
+      group = store.snapshots_overview.first[:name]
+      expect(group).to eq("GET /path2/a/bad�")
+      page = store.fetch_snapshots_group(group).first
+      expect { page.to_browser_json }.not_to raise_error
+
+      Rack::MiniProfiler.config.authorization_mode = :allow_all
+      get "#{Rack::MiniProfiler.config.base_url_path}snapshots"
+      expect(last_response.status).to eq(200)
+    end
+
     it 'respects snapshot_every_n_requests config' do
       Rack::MiniProfiler.config.snapshot_every_n_requests = 2
       get '/path2/a'

@@ -32,6 +32,24 @@ describe Rack::MiniProfiler::TimerStruct::Page do
     end
   end
 
+  it 'scrubs request strings with mixed or invalid encodings' do
+    page = described_class.new(
+      'REQUEST_METHOD' => 'GET', 'SERVER_NAME' => "host\xFF".b, 'SERVER_PORT' => "30\xFF".b,
+      'SCRIPT_NAME' => '/café', 'PATH_INFO' => "/bad\xFF".b, 'QUERY_STRING' => "q=\xFF".b
+    )
+    expect(page[:request_path]).to eq('/bad�')
+    expect(page[:name]).to eq('/bad�?q=�')
+    expect(page.root[:name]).to eq('GET http://host�:30�/café/bad�?q=�')
+  end
+
+  it 'falls back to scrubbed JSON when app-supplied strings are invalid' do
+    @page[:custom_fields] = { 'agent' => "bot\xFF".b }
+    @page.root.add_child("step\xFF".b)
+    json = JSON.parse(@page.to_json)
+    expect(json['custom_fields']).to eq('agent' => 'bot�')
+    expect(json['root']['children'][0]['name']).to eq('step�')
+  end
+
   describe '.from_hash' do
     it 'can re-create Page struct from hash object' do
       page = described_class.new({

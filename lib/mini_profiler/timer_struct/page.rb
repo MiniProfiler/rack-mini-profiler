@@ -110,10 +110,11 @@ module Rack
           timer_id     = MiniProfiler.generate_id
           started_at   = (Time.now.to_f * 1000).to_i
           started      = (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).to_i
-          machine_name = env['SERVER_NAME']
+          machine_name = env_string(env, 'SERVER_NAME')
+          page_name = page_name(env)
           super(
             id: timer_id,
-            name: page_name(env),
+            name: page_name,
             started: started,
             started_at: started_at,
             machine_name: machine_name,
@@ -141,9 +142,9 @@ module Rack
             has_flamegraph: false,
             flamegraph: nil
           )
-          self[:request_method] = env['REQUEST_METHOD']
-          self[:request_path] = env['PATH_INFO']
-          name = "#{env['REQUEST_METHOD']} http://#{env['SERVER_NAME']}:#{env['SERVER_PORT']}#{env['SCRIPT_NAME']}#{page_name(env)}"
+          self[:request_method] = env_string(env, 'REQUEST_METHOD')
+          self[:request_path] = env_string(env, 'PATH_INFO')
+          name = "#{self[:request_method]} http://#{machine_name}:#{env_string(env, 'SERVER_PORT')}#{env_string(env, 'SCRIPT_NAME')}#{page_name}"
           self[:root] = TimerStruct::Request.createRoot(name, self)
         end
 
@@ -152,11 +153,9 @@ module Rack
         end
 
         def page_name(env)
-          if env['QUERY_STRING'] && env['QUERY_STRING'] != ""
-            env['PATH_INFO'] + "?" + env['QUERY_STRING']
-          else
-            env['PATH_INFO']
-          end
+          path = env_string(env, 'PATH_INFO')
+          query = env_string(env, 'QUERY_STRING')
+          query && query != "" ? "#{path}?#{query}" : path
         end
 
         def duration_ms
@@ -225,6 +224,14 @@ module Rack
           data = @attributes.slice(*attributes_to_serialize).merge(extra_json)
           data[:n_plus_one] = candidates unless candidates.nil? || candidates.empty?
           ::JSON.generate(data, max_nesting: STORAGE_MAX_NESTING)
+        rescue ::JSON::GeneratorError
+          # App-supplied strings (custom fields, SQL, step names) may still hold invalid bytes.
+          ::JSON.generate(storage_value(data, {}.compare_by_identity), max_nesting: STORAGE_MAX_NESTING)
+        end
+
+        # Request-derived env strings can carry raw, invalid bytes from unauthenticated clients.
+        def env_string(env, key)
+          env[key] && storage_string(env[key].to_s)
         end
 
         def storage_value(value, ancestors)
