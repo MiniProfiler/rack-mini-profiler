@@ -6,7 +6,7 @@ Middleware that displays speed badge for every HTML page, along with (optional) 
 
 #### Features
 
-* Database profiling - Currently supports Mysql2, Postgres, Oracle (oracle_enhanced ~> 1.5.0) and Mongoid3 (with fallback support to ActiveRecord)
+* Database profiling - Currently supports Mysql2, Postgres, Oracle (oracle_enhanced ~> 1.5.0) and Mongoid3 (with fallback support to ActiveRecord); see [Community integrations](#community-integrations) for other data stores
 * Call-stack profiling - Flame graphs showing time spent by gem
 * Memory profiling - Per-request memory usage, GC stats, and global allocation metrics
 
@@ -213,6 +213,16 @@ Other than databases, `rack-mini-profiler` applies a patch to `Net::HTTP`. You m
 ```bash
 export RACK_MINI_PROFILER_PATCH_NET_HTTP="false"
 ```
+
+#### Community integrations
+
+To profile data stores the gem does not patch, or to replace a built-in patch, you can add your own timings with `Rack::MiniProfiler.step` and your own rows in the SQL summary with `Rack::MiniProfiler.record_sql`. Users have documented integrations built this way on the [wiki](https://github.com/MiniProfiler/rack-mini-profiler/wiki):
+
+* [DynamoDB](https://github.com/MiniProfiler/rack-mini-profiler/wiki/Rails-Integration-for-DynamoDB-Profiling) (`aws-sdk-dynamodb`) - one SQL summary row per SDK call, including query pages and transactions, labeled with table, index, keys and expressions
+* [OpenSearch](https://github.com/MiniProfiler/rack-mini-profiler/wiki/Rails-Integration-for-OpenSearch-Profiling) (`opensearch-ruby`) - searches, bulk requests and document operations, labeled with index, query shape, hit count and response size
+* [Net::HTTP](https://github.com/MiniProfiler/rack-mini-profiler/wiki/Rails-Integration-for-more-insightful-Net:HTTP-Request-Profiling) - replaces the built-in `Net::HTTP` patch: outbound requests labeled by service, without query strings, skipping requests the two integrations above already record
+
+These community-contributed examples are maintained separately from the gem. Review them and adapt the code to your application.
 
 ### Agent reports
 
