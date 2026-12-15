@@ -146,10 +146,9 @@ describe Rack::MiniProfiler do
   end
 
   it 'works with memory_profiler' do
-    pid = fork do # Avoid polluting main process with stackprof
+    pid = fork do # Avoid loading the optional gem into the main process
       require 'memory_profiler'
 
-      # Should store flamegraph for ?pp=profile-memory
       Rack::MiniProfiler.config.enable_advanced_debugging_tools = true
       get '/html?pp=profile-memory'
       expect(last_response).to be_ok
@@ -167,6 +166,32 @@ describe Rack::MiniProfiler do
       expect(last_response.body).to match(/retained objects by class/)
       expect(last_response.body).to match(/Allocated String Report/)
       expect(last_response.body).to match(/Retained String Report/)
+
+      get '/cached-resource?pp=async-profile-memory'
+      expect(last_response.body).to eq('{"name": "Ryan"}')
+      get last_response.headers['X-MiniProfiler-Memory-Path']
+      expect(last_response).to be_ok
+      expect(last_response.body).to include('allocated memory by class', 'retained objects by file')
+      expect(last_response.body).not_to include('String Report')
+
+      # The gem already stops its own trace when the app raises. Don't stop
+      # an independent ObjectSpace trace running in the same process.
+      app = Rack::MiniProfiler.new(->(_env) { raise 'app error' })
+      ObjectSpace.trace_object_allocations_start
+      begin
+        %w[async-profile-memory profile-memory].each do |action|
+          expect { Rack::MockRequest.new(app).get("/?pp=#{action}") }.to raise_error('app error')
+          expect(ObjectSpace.allocation_generation(Object.new)).not_to be_nil
+        end
+      ensure
+        ObjectSpace.trace_object_allocations_stop
+      end
+
+      app = Rack::MiniProfiler.new(->(_env) { throw :halt })
+      catch(:halt) { Rack::MockRequest.new(app).get('/?pp=async-profile-memory') }
+      expect(GC.enable).to be(false)
+      ObjectSpace.trace_object_allocations_clear
+      expect(ObjectSpace.allocation_generation(Object.new)).to be_nil
     end
 
     Process.wait(pid)

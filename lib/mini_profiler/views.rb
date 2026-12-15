@@ -171,6 +171,7 @@ module Rack
           'enable' => 'Enable profiling for this session.',
           'profile-gc' => 'Report garbage collection and ObjectSpace changes.',
           'profile-memory' => 'Report allocations by location (requires memory_profiler).',
+          'async-profile-memory' => 'Keep the app response and save an allocation report for this request (requires memory_profiler).',
           'flamegraph' => 'Show sampled activity in a flamegraph (requires stackprof).',
           'async-flamegraph' => 'Store flamegraphs for this page and its AJAX requests for later viewing (requires stackprof).',
           'flamegraph&flamegraph_sample_rate=1' => 'Override the sampling interval in milliseconds.',

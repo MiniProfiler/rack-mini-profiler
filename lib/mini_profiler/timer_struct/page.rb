@@ -172,7 +172,7 @@ module Rack
         end
 
         def attributes_to_serialize
-          @attributes.keys - [:flamegraph]
+          @attributes.keys - [:flamegraph, :memory_report]
         end
 
         def to_json(*a)

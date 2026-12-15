@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'uri'
+require 'mini_profiler/memory_report'
 
 module Rack
   class MiniProfiler
@@ -117,7 +118,7 @@ module Rack
         rack_file.call(resources_env)
       end
 
-      LIVE_REPORT_ACTIONS = %w[agent results].freeze
+      LIVE_REPORT_ACTIONS = %w[agent results async-profile-memory].freeze
       AGENT_DETAILS = %w[summary default high].freeze
       AGENT_HEADERS = { Rack::CACHE_CONTROL => 'no-store', 'x-content-type-options' => 'nosniff' }.freeze
 
@@ -141,7 +142,7 @@ module Rack
         query = env['QUERY_STRING'].to_s
         return if header && !LIVE_REPORT_ACTIONS.include?(header)
         # Only decode possible matches, including percent-encoded values.
-        return unless header || query.match?(/=(?:agent|results|[a-z]{0,6}%)/)
+        return unless header || query.match?(/=(?:agent|results|async-profile-memory|[a-z-]{0,19}%)/)
         return if env['REQUEST_METHOD'] == 'HEAD' || path.start_with?(config.base_url_path) || path == '/rack-mini-profiler/requests'
 
         params = report_query(query)
@@ -150,6 +151,7 @@ module Rack
         action = header || actions.first
         return unless actions.empty? || actions == [action]
         return :results if action == 'results'
+        return :async_memory if action == 'async-profile-memory'
         return unless action == 'agent'
 
         details = params['agent_detail']
@@ -329,10 +331,40 @@ module Rack
         client_settings.handle_cookie([status, headers.merge(REPORT_HEADERS), body])
       end
 
+      def serve_memory(env)
+        request = Rack::Request.new(env)
+        unless request.get?
+          return memory_error(405, headers: { 'allow' => 'GET' }, body: request.head? ? [] : nil)
+        end
+        return memory_error(403, Rack::MiniProfiler.advanced_tools_message) unless advanced_debugging_enabled?
+
+        params = report_query(env['QUERY_STRING'].to_s)
+        return memory_error(400) unless params
+
+        ids = params['id']
+        return memory_error(400) unless ids.size == 1 && ids.first.match?(/\A[A-Za-z0-9_-]{1,128}\z/)
+
+        owner = MemoryReport.owner(user(env))
+        return memory_error(404) unless owner
+
+        begin
+          page = @storage.load(ids.first)
+        rescue => e
+          config.storage_failure&.call(e)
+          return memory_error(503)
+        end
+        return memory_error(404) unless page && owner == MemoryReport.owner(page[:user])
+
+        report = page[:memory_report]
+        return memory_error(404) unless MemoryReport.valid?(report)
+
+        [200, AGENT_HEADERS.merge(Rack::CONTENT_TYPE => 'text/plain; charset=utf-8'), [report]]
+      end
+
       def serve_profile_memory(env, client_settings)
         return tool_disabled_message(client_settings) if !advanced_debugging_enabled?
 
-        unless defined?(MemoryProfiler) && MemoryProfiler.respond_to?(:report)
+        unless MemoryReport.available?
           message = "Please install the memory_profiler gem and require it: add gem 'memory_profiler' to your Gemfile"
           _status, headers, body = @app.call(env)
           body.close if body.respond_to? :close
@@ -342,19 +374,30 @@ module Rack
           )
         end
 
-        query_params = Rack::Utils.parse_nested_query(env['QUERY_STRING'])
-        options = {
-          ignore_files: query_params['memory_profiler_ignore_files'],
-          allow_files: query_params['memory_profiler_allow_files'],
-        }
-        options[:top] = Integer(query_params['memory_profiler_top']) if query_params.key?('memory_profiler_top')
-        result = StringIO.new
-        report = MemoryProfiler.report(options) do
+        options = MemoryReport.options(env)
+        unless options
+          return client_settings.handle_cookie(text_result('Invalid memory_profiler options.', status: 400))
+        end
+
+        report = MemoryReport.capture(options) do
           _, _, body = @app.call(env)
           body.close if body.respond_to? :close
         end
+        unless report
+          return client_settings.handle_cookie(text_result('Memory profiling is already in progress in this process.', status: 503))
+        end
+
+        result = StringIO.new
         report.pretty_print(result)
         client_settings.handle_cookie(text_result(result.string))
+      end
+
+      private
+
+      def memory_error(status, message = Rack::Utils::HTTP_STATUS_CODES.fetch(status), headers: nil, body: nil)
+        response_headers = AGENT_HEADERS.merge(Rack::CONTENT_TYPE => 'text/plain; charset=utf-8')
+        response_headers.merge!(headers) if headers
+        [status, response_headers, body || [message]]
       end
     end
   end

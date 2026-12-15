@@ -262,11 +262,17 @@ which will show allocations broken down by gem, file location, and class and wil
 
 Add `?pp=profile-memory` to the URL of any request while Rack::MiniProfiler is enabled to generate the report.
 
+To keep the original response (for example, a JSON API response), append `?pp=async-profile-memory` or send `X-Rack-Mini-Profiler: async-profile-memory`. Open the path in the `X-MiniProfiler-Memory-Path` response header on the same origin, or click **memory** in the saved profile. For redirects, look at the original response. Opening the report does not repeat the request.
+
+Only the explicitly requested call is profiled. **Async means you can read the report later**, not that profiling runs in the background. `memory_profiler` slows down the request and can include allocations from other threads in the process. Use it in development with `enable_advanced_debugging_tools` enabled. If the gem is not loaded, advanced tools are disabled, the options are invalid or another memory capture is running, the app responds without a memory link.
+
+Saved reports omit string samples but can still contain sensitive file and class names. They expire with the profile and require advanced tools and the same `user_provider` identity (by default, IP address) to read. If you customize `user_provider`, it must also work on profiler resource requests, before downstream middleware or controllers run. No link is returned if the report exceeds 512 KiB or cannot be saved.
+
 Additional query parameters can be used to filter the results.
 
 * `memory_profiler_allow_files` - filename pattern to include (default is all files)
 * `memory_profiler_ignore_files` - filename pattern to exclude (default is no exclusions)
-* `memory_profiler_top` - number of results per section (defaults to 50)
+* `memory_profiler_top` - number of results per section (defaults to 50, capped at 100 for saved reports)
 
 The allow/ignore patterns will be treated as regular expressions.
 
@@ -441,7 +447,7 @@ end
 
 The callback receives an immutable summary with `id`, `name` (the request path without the query string), `request_method`, `status`, `duration_ms`, `sql_count` and `sql_duration_ms`. Paths can still contain sensitive data.
 
-It runs once after the app returns, before storage or response body streaming. It includes redirects, errors returned by the app and direct `pp=results` and `pp=agent` reports, using the original status. It doesn't enable extra profiling or run for skipped, unauthorized or discarded requests, sampled snapshots, profiler pages or flamegraphs.
+It runs once after the app returns, before storage or response body streaming. It includes redirects, errors returned by the app and direct `pp=results` and `pp=agent` reports, using the original status. It doesn't enable extra profiling or run for skipped, unauthorized or discarded requests, sampled snapshots, profiler pages, memory reports or flamegraphs.
 
 The callback runs synchronously on the request thread. Keep it quick or enqueue work yourself. Callback errors are logged when a logger is configured and don't change the response.
 

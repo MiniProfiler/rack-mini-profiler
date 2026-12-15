@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'active_support/core_ext/object/json'
+
 describe Rack::MiniProfiler::TimerStruct::Page do
 
   before do
@@ -124,6 +126,8 @@ describe Rack::MiniProfiler::TimerStruct::Page do
 
     it 'can re-save a loaded page after attaching new client timings' do
       @page[:flamegraph] = { 'samples' => 3 }
+      @page[:has_memory_report] = true
+      @page[:memory_report] = "Total allocated: 123 bytes\nsecret_token=abc\n"
       loaded = described_class.from_storage_json(@page.to_storage_json)
       loaded[:client_timings] = Rack::MiniProfiler::TimerStruct::Client.new(redirect_count: 0, timings: [])
       loaded[:has_user_viewed] = true
@@ -132,7 +136,12 @@ describe Rack::MiniProfiler::TimerStruct::Page do
       expect(reloaded[:client_timings]).to eq(redirect_count: 0, timings: [])
       expect(reloaded[:has_user_viewed]).to eq(true)
       expect(reloaded[:flamegraph]).to eq(@page[:flamegraph])
+      expect(reloaded[:has_memory_report]).to eq(true)
+      expect(reloaded[:memory_report]).to eq(@page[:memory_report])
       expect(reloaded.root).to eq(loaded.root)
+      expect(JSON.parse(reloaded.to_json)).not_to have_key('memory_report')
+      expect(JSON.parse(reloaded.to_browser_json)).not_to have_key('memory_report')
+      expect(reloaded.as_json).not_to have_key('memory_report')
     end
 
     it 'scrubs invalid strings and converts non-finite floats to null without modifying the live page' do
@@ -191,6 +200,17 @@ describe Rack::MiniProfiler::TimerStruct::Page do
       result = JSON.parse(page.to_json)
       expect(result["flamegraph"]).to eq(nil)
       expect(result["has_flamegraph"]).to eq(true)
+    end
+
+    it 'publishes only the presence of a saved memory report' do
+      expect(JSON.parse(@page.to_json)).not_to have_key('has_memory_report')
+      @page[:has_memory_report] = true
+      @page[:memory_report] = 'private allocation data'
+      [JSON.parse(@page.to_json), JSON.parse(@page.to_browser_json), @page.as_json].each do |result|
+        expect(result).not_to have_key('memory_report')
+        expect(result['has_memory_report']).to be(true)
+      end
+      expect(@page.as_json(only: [:id, :memory_report])).not_to have_key('memory_report')
     end
   end
 end

@@ -851,3 +851,40 @@ test('explicitly non-collapsed results show named rows and optional counts witho
   assert.equal(document.querySelectorAll('.profiler-request').length, 2);
   assert.equal(document.activeElement, first);
 });
+
+test('shows memory link next to flamegraph with mounted encoded URL only when has_memory_report is true', async t => {
+  const encodedId = 'mem/1?a=b&c+d';
+  const { posts, find, window: { document } } = await popup(t, {
+    ids: `plain,off,${encodedId},both`, path: '/app/profiles/', collapseResults: 'false',
+  });
+  posts[0].finish(page('plain'));
+  posts[1].finish({ ...page('off'), has_memory_report: false });
+  posts[2].finish({ ...page(encodedId), has_flamegraph: false, has_memory_report: true });
+  posts[3].finish({ ...page('both'), has_flamegraph: true, has_memory_report: true });
+  await tick();
+
+  const [plain, off, memoryOnly, both] = document.querySelectorAll('.profiler-request');
+  plain.click();
+  await tick();
+  assert.equal(find('.profiler-show-memory'), null);
+  assert.ok(find('.profiler-show-flamegraph'));
+
+  off.click();
+  await tick();
+  assert.equal(find('.profiler-show-memory'), null);
+
+  memoryOnly.click();
+  await tick();
+  assert.equal(find('.profiler-show-flamegraph'), null);
+  const memory = find('.profiler-show-memory');
+  assert.ok(memory);
+  assert.equal(memory.textContent, 'memory');
+  assert.equal(memory.getAttribute('href'), '/app/profiles/memory?id=mem%2F1%3Fa%3Db%26c%2Bd');
+  assert.equal(memory.getAttribute('target'), '_blank');
+  assert.equal(memory.nextElementSibling, find('.profiler-share-profiler-results'));
+
+  both.click();
+  await tick();
+  assert.equal(find('.profiler-show-flamegraph').nextElementSibling, find('.profiler-show-memory'));
+  assert.equal(find('.profiler-show-memory').getAttribute('href'), '/app/profiles/memory?id=both');
+});

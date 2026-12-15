@@ -242,6 +242,8 @@ module Rack
           return serve_snapshot(env)
         when 'flamegraph'
           return serve_flamegraph(env)
+        when 'memory'
+          return serve_memory(env)
         end
 
         return client_settings.handle_cookie(serve_file(env, file_name: file_name))
@@ -275,6 +277,10 @@ module Rack
         result = save_and_inject(env, page, requests_page_response)
         client_settings.write!(result[1], preserve_auth: !MiniProfiler.request_authorized?)
         return result
+      end
+
+      if report == :async_memory
+        return profile_memory_async(env, client_settings, start)
       end
 
       # profile gc
@@ -389,13 +395,7 @@ module Rack
         return [status, headers, body]
       end
 
-      skip_it = current.discard
-
-      if (config.authorization_mode == :allow_authorized && !MiniProfiler.request_authorized?)
-        skip_it = true
-      end
-
-      return client_settings.handle_cookie([status, headers, body]) if skip_it
+      return client_settings.handle_cookie([status, headers, body]) if discard_profile?
 
       if report
         begin
@@ -485,6 +485,9 @@ module Rack
       add_results_path(env, headers, current.page_struct[:id])
       if current.page_struct[:has_flamegraph]
         add_path_header(headers, 'x-miniprofiler-flamegraph-path', flamegraph_path(env))
+      elsif current.page_struct[:has_memory_report]
+        path = resource_path(env, 'memory', id: current.page_struct[:id])
+        add_path_header(headers, 'x-miniprofiler-memory-path', path)
       end
 
       # Redirects and errors have stored profiles, but never get the badge.
@@ -685,6 +688,39 @@ module Rack
 
     private
 
+    def discard_profile?
+      current.discard || (config.authorization_mode == :allow_authorized && !MiniProfiler.request_authorized?)
+    end
+
+    def profile_memory_async(env, client_settings, start)
+      MiniProfiler.create_current(env, @config)
+      current.measure = false
+      # Leave the response body (including streams) entirely to the server.
+      current.inject_js = false
+      called = false
+      response = nil
+      options = MemoryReport.options(env, async: true) if advanced_debugging_enabled? && MemoryReport.available?
+      if options
+        report = MemoryReport.capture(options, async: true, logger: config.logger) do
+          called = true
+          response = @app.call(env)
+        end
+      end
+      # A full hijack can return nil. Only fall back if the block never ran.
+      response = @app.call(env) unless called
+      return response if !response || report_passthrough?(env, *response)
+      return client_settings.handle_cookie(response) if !report || discard_profile?
+
+      page = finish_page(env, response[0], start, notify: false)
+      text = MemoryReport.format(report, logger: config.logger) if MemoryReport.owner(page[:user])
+      if text
+        page[:memory_report] = text
+        page[:has_memory_report] = true
+        response = save_and_inject(env, page, response)
+      end
+      client_settings.handle_cookie(response)
+    end
+
     def finish_page(env, status, start, notify: true)
       page = current.page_struct
       page[:root].record_time((Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000)
@@ -711,7 +747,7 @@ module Rack
     end
 
     def save_and_inject(env, page, response)
-      @storage.save(page)
+      return response if @storage.save(page) == false
       # Track all requests, including POSTs and redirects, until the badge loads them.
       @storage.set_unviewed(page[:user], page[:id])
 

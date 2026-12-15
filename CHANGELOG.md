@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [ADDED] Keep the original response with `?pp=async-profile-memory` and open the saved allocation report via `X-MiniProfiler-Memory-Path`. [#671](https://github.com/MiniProfiler/rack-mini-profiler/issues/671)
+- [FIX] Prevent overlapping memory captures in the same process. `?pp=profile-memory` returns 503 when busy and 400 for invalid profiling options.
+- [FIX] Skip the badge and profile links when a storage backend explicitly returns `false` from `save`.
 - [FIX] Include the application mount in `X-MiniProfiler-Flamegraph-Path` and return the header for saved async flamegraphs on redirects and errors. [#220](https://github.com/MiniProfiler/rack-mini-profiler/issues/220)
 - [ADDED] Open a saved API request's interactive profile via `X-MiniProfiler-Results-Path`, or use `?pp=results` to return the HTML profile instead of the app response. [#377](https://github.com/MiniProfiler/rack-mini-profiler/issues/377)
 - [ADDED] Receive a timing summary for each completed application profile with `config.on_profile_complete`. [#392](https://github.com/MiniProfiler/rack-mini-profiler/issues/392)
