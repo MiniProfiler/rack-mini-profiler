@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [ADDED] Find saved flamegraphs by request path at `/mini-profiler-resources/flamegraphs` with MemoryStore, FileStore or RedisStore. [#572](https://github.com/MiniProfiler/rack-mini-profiler/issues/572)
 - [ADDED] Keep the original response with `?pp=async-profile-memory` and open the saved allocation report via `X-MiniProfiler-Memory-Path`. [#671](https://github.com/MiniProfiler/rack-mini-profiler/issues/671)
 - [FIX] Prevent overlapping memory captures in the same process. `?pp=profile-memory` returns 503 when busy and 400 for invalid profiling options.
 - [FIX] Skip the badge and profile links when a storage backend explicitly returns `false` from `save`.

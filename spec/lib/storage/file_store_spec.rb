@@ -14,6 +14,25 @@ describe Rack::MiniProfiler::FileStore do
       FileUtils.remove_entry(@tmp_path)
     end
 
+    it_behaves_like 'flamegraph history' do
+      let(:store) { @store }
+
+      it 'keeps the saved graph available if the metadata write fails' do
+        allow(store).to receive(:flamegraph_prefix).and_raise(Errno::EACCES)
+        expect(Rack::MiniProfiler.config.storage_failure).to receive(:call).with(an_instance_of(Errno::EACCES))
+        store.save(graph)
+        expect(store.load(graph[:id])[:flamegraph]).not_to be_nil
+      end
+
+      it 'lists across instances and drops entries when the page disappears' do
+        store.save(graph)
+        reader = described_class.new(path: @path)
+        expect(reader.flamegraphs('alice').first[:id]).to eq(graph[:id])
+        File.delete(Dir[File.join(@path, 'mp_timers_*')].first)
+        expect(reader.flamegraphs('alice')).to be_empty
+      end
+    end
+
     describe 'allowed_tokens' do
 
       it 'returns tokens' do

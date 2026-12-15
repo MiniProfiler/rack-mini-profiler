@@ -78,6 +78,7 @@ module Rack
          startHidden: @config.start_hidden,
          collapseResults: @config.collapse_results,
          htmlContainer: @config.html_container,
+         flamegraphsSupported: @can_list_flamegraphs,
          snapshotsSupported: @can_list_snapshots,
          hiddenCustomFields: @config.snapshot_hidden_custom_fields.join(','),
          cspNonce: get_csp_nonce(env, response_headers),
@@ -121,6 +122,16 @@ module Rack
       def make_link(postfix, env)
         link = env["PATH_INFO"] + "?" + env["QUERY_STRING"].sub("#{@config.profile_parameter}=help", "#{@config.profile_parameter}=#{postfix}")
         "#{@config.profile_parameter}=<a href='#{ERB::Util.html_escape(link)}'>#{postfix}</a>"
+      end
+
+      def flamegraph_history(env, headers, matches, query)
+        @flamegraphs_template ||= ERB.new(::File.read(::File.join(resources_root, 'flamegraphs.html')))
+        css_url = config.assets_url&.call('rack-mini-profiler.css', MiniProfiler::ASSET_VERSION, env)
+        @flamegraphs_template.result_with_hash(
+          rows: matches.max_by(100) { |row| row[:started_at] }, total: matches.size, query: query,
+          nonce: get_csp_nonce(env, headers), parameter: config.profile_parameter,
+          css_url: css_url || "includes.css?v=#{MiniProfiler::ASSET_VERSION}"
+        )
       end
 
       def flamegraph(graph, path, env)

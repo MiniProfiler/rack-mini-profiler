@@ -252,6 +252,10 @@ To keep the original response and view the flamegraph later, send `X-Rack-Mini-P
 
 Open the **flamegraph** link in MiniProfiler or use the `X-MiniProfiler-Flamegraph-Path` response header. If a POST redirects, inspect the **original POST response** in DevTools for the path, not the request that follows the redirect. Opening the path does not repeat the POST.
 
+To find a saved flamegraph later, click **flamegraph history** or open `/mini-profiler-resources/flamegraphs` directly. Search by the path within the application (for example, `/api/orders`), excluding any mount prefix. The page shows the newest 100 matches for your `user_provider` identity (by default, your IP address), without query strings. Opening a flamegraph doesn't repeat the request or remove it from history. If users share an IP, configure a [unique user identity](#user-result-segregation) to keep their lists separate.
+
+History is available with `MemoryStore`, `FileStore` and `RedisStore` for captures saved after upgrading. It follows the stored profile's lifetime and only includes saved `async-flamegraph` captures, not direct `?pp=flamegraph` responses or snapshots. Other stores still support the direct flamegraph links.
+
 Note: Mini Profiler will not record SQL timings for a request if it asks for a flamegraph. The rationale behind this is to keep
 Mini Profiler's methods that are responsible for generating the timings data out of the flamegraph.
 

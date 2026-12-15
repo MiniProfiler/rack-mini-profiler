@@ -306,6 +306,28 @@ module Rack
         end
       end
 
+      def serve_flamegraphs(env)
+        headers = AGENT_HEADERS.dup
+        return [405, headers.merge('allow' => 'GET'), []] unless env['REQUEST_METHOD'] == 'GET'
+        return text_result('This storage backend does not support flamegraph history.', status: 404, headers: headers) unless @can_list_flamegraphs
+
+        params = report_query(env['QUERY_STRING'].to_s)
+        return text_result('Invalid search query.', status: 400, headers: headers) unless params && params['q'].size <= 1
+
+        query = params['q'].first.to_s.strip
+        owner = TimerStruct::Page.owner(user(env))
+        begin
+          rows = owner ? @storage.flamegraphs(owner) : []
+        rescue => e
+          config.storage_failure&.call(e)
+          return text_result('Flamegraph history unavailable.', status: 503, headers: headers)
+        end
+        needle = query.downcase
+        rows = rows.select { |row| row[:path].downcase.include?(needle) } unless needle.empty?
+        headers[Rack::CONTENT_TYPE] = 'text/html; charset=utf-8'
+        [200, headers, [flamegraph_history(env, headers, rows, query)]]
+      end
+
       def serve_flamegraph(env)
         request     = Rack::Request.new(env)
         id          = request.params['id']
@@ -344,7 +366,7 @@ module Rack
         ids = params['id']
         return memory_error(400) unless ids.size == 1 && ids.first.match?(/\A[A-Za-z0-9_-]{1,128}\z/)
 
-        owner = MemoryReport.owner(user(env))
+        owner = TimerStruct::Page.owner(user(env))
         return memory_error(404) unless owner
 
         begin
@@ -353,7 +375,7 @@ module Rack
           config.storage_failure&.call(e)
           return memory_error(503)
         end
-        return memory_error(404) unless page && owner == MemoryReport.owner(page[:user])
+        return memory_error(404) unless page && owner == TimerStruct::Page.owner(page[:user])
 
         report = page[:memory_report]
         return memory_error(404) unless MemoryReport.valid?(report)

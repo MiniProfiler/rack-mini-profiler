@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Flamegraph history - Rack::MiniProfiler</title>
+    <link rel="stylesheet" nonce="<%= ERB::Util.html_escape(nonce) %>" href="<%= ERB::Util.html_escape(css_url) %>">
+  </head>
+  <body class="mp-flamegraphs">
+    <main>
+      <header>
+        <h1>Flamegraph history</h1>
+        <form method="get">
+          <input type="search" name="q" aria-label="Search by path" placeholder="Search by path" value="<%= ERB::Util.html_escape(query) %>">
+          <button type="submit">Search</button>
+          <% unless query.empty? %><a href="flamegraphs">Clear</a><% end %>
+        </form>
+      </header>
+      <% if rows.empty? && query.empty? %>
+        <p>No saved flamegraphs yet. Add <code>?<%= ERB::Util.html_escape(parameter) %>=async-flamegraph</code> to a request URL to capture one.</p>
+      <% elsif rows.empty? %>
+        <p>No matching paths. Try another search or <a href="flamegraphs">show all flamegraphs</a>.</p>
+      <% else %>
+        <p><% if total > rows.size %>Showing the newest <%= rows.size %> of <% end %><%= total %> <%= total == 1 ? 'result' : 'results' %></p>
+        <div>
+          <table>
+            <thead><tr><th>Captured (UTC)</th><th>Method</th><th>Path</th><th>Duration</th></tr></thead>
+            <tbody>
+              <% rows.each do |row| %>
+                <tr>
+                  <td><%= Time.at(row[:started_at] / 1000).utc.strftime('%Y-%m-%d %H:%M:%S') %></td>
+                  <td><%= ERB::Util.html_escape(row[:method]) %></td>
+                  <td><a href="flamegraph?id=<%= CGI.escape(row[:id]) %>"><%= ERB::Util.html_escape(row[:path]) %></a></td>
+                  <td><%= format('%.1f', row[:duration]) %> ms</td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      <% end %>
+    </main>
+  </body>
+</html>

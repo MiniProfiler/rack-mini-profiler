@@ -147,6 +147,7 @@ module Rack
         @config.storage_instance = @config.storage.new(@config.storage_options)
       end
       @storage = @config.storage_instance
+      @can_list_flamegraphs = store_implements?(:flamegraphs)
       @can_list_snapshots = (store_implements?(:snapshots_overview) || store_implements?(:fetch_snapshots_overview)) &&
                             (store_implements?(:snapshots_group) || store_implements?(:fetch_snapshots_group))
       @can_load_snapshot = store_implements?(:load_snapshot)
@@ -240,6 +241,8 @@ module Rack
         when 'snapshots'
           self.current = nil
           return serve_snapshot(env)
+        when 'flamegraphs'
+          return serve_flamegraphs(env)
         when 'flamegraph'
           return serve_flamegraph(env)
         when 'memory'
@@ -712,7 +715,7 @@ module Rack
       return client_settings.handle_cookie(response) if !report || discard_profile?
 
       page = finish_page(env, response[0], start, notify: false)
-      text = MemoryReport.format(report, logger: config.logger) if MemoryReport.owner(page[:user])
+      text = MemoryReport.format(report, logger: config.logger) if TimerStruct::Page.owner(page[:user])
       if text
         page[:memory_report] = text
         page[:has_memory_report] = true
@@ -797,7 +800,7 @@ module Rack
       nil
     end
 
-    # AbstractStore declares optional snapshot methods that raise NotImplementedError.
+    # AbstractStore declares optional methods that raise NotImplementedError.
     def store_implements?(name)
       @storage.respond_to?(name) && @storage.method(name).owner != AbstractStore
     end

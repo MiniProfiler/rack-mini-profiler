@@ -110,15 +110,30 @@ module Rack
       end
 
       def save(page_struct)
-        @timer_struct_lock.synchronize {
+        result = @timer_struct_lock.synchronize {
           @timer_struct_cache.write(page_struct[:id], page_struct.to_storage_json)
         }
+        # A separate atomic file per graph avoids lost updates across workers.
+        index_flamegraph(page_struct) do |owner, summary|
+          FileCache.new(@path, flamegraph_prefix(owner))[summary[:id]] = summary
+        end
+        result
       end
 
       def load(id)
         @timer_struct_lock.synchronize {
           TimerStruct::Page.from_storage_json(@timer_struct_cache.read(id))
         }
+      end
+
+      def flamegraphs(user)
+        return [] unless (target = TimerStruct::Page.owner(user))
+        prefix = "#{flamegraph_prefix(target)}_"
+        Dir.children(@path).filter_map do |name|
+          next unless name.start_with?(prefix)
+          summary = parse_flamegraph_summary(read_sidecar(::File.join(@path, name)))
+          summary if summary && @timer_struct_cache.exist?(summary[:id])
+        end
       end
 
       def set_unviewed(user, id)
@@ -181,10 +196,21 @@ module Rack
         cutoff = Time.now - @expires_in_seconds
         @timer_struct_lock.synchronize { delete_expired_files(files, 'mp_timers_', cutoff) }
         @user_view_lock.synchronize { delete_expired_files(files, 'mp_views_', cutoff) }
+        delete_expired_files(files, 'mp_flamegraphs_', cutoff)
         delete_expired_files(files, '.mp_cache-', cutoff)
       end
 
       private
+
+      def flamegraph_prefix(user)
+        "mp_flamegraphs_#{Digest::SHA256.hexdigest(user)}"
+      end
+
+      def read_sidecar(path)
+        ::File.binread(path) if ::File.lstat(path).file?
+      rescue SystemCallError
+        nil
+      end
 
       def unviewed_ids(user)
         ids = @user_view_cache[user]

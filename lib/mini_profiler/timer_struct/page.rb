@@ -13,6 +13,14 @@ module Rack
         STORAGE_MAX_NESTING = 1000
 
         class << self
+          def owner(value)
+            return unless String === value || Integer === value || Symbol === value
+
+            text = value.to_s
+            return unless text.ascii_only? || text.encoding == Encoding::UTF_8
+            text if text.valid_encoding? && !text.strip.empty?
+          end
+
           def from_hash(hash)
             attrs = restore_attributes(hash)
             attrs[:custom_timing_names] = [] if attrs.key?(:custom_timing_names)
@@ -163,11 +171,26 @@ module Rack
           @attributes[:root]
         end
 
+        # Use the same conversions as storage so a re-save produces the same index entry.
+        def flamegraph_summary
+          path = storage_string(self[:request_path].to_s)
+          duration = storage_number(duration_ms) if Numeric === duration_ms
+          {
+            id: self[:id], method: storage_string(self[:request_method].to_s),
+            path: path.empty? ? '/' : path, started_at: self[:started_at],
+            duration: duration || 0.0
+          }
+        end
+
         def to_storage_json
           attrs = storage_value(@attributes, {}.compare_by_identity)
           root = attrs['root']
           root['duration_milliseconds'] = 0 unless Numeric === root['duration_milliseconds']
-          attrs['request_path'] = '' if attrs['flamegraph'] && attrs['request_path'].nil?
+          if attrs['flamegraph']
+            attrs['request_path'] = '' if attrs['request_path'].nil?
+            # Never re-index a scrubbed or stringified identity as a different user.
+            attrs['user'] = nil unless Page.owner(self[:user])
+          end
           ::JSON.generate(attrs, max_nesting: STORAGE_MAX_NESTING)
         end
 

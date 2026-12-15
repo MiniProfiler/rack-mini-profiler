@@ -4,6 +4,17 @@ describe Rack::MiniProfiler::MemoryStore do
   let(:config) { Rack::MiniProfiler::Config.default }
   let(:page_class) { Rack::MiniProfiler::TimerStruct::Page }
 
+  it_behaves_like 'flamegraph history' do
+    let(:store) { described_class.new(expires_in: 1) }
+
+    it 'drops expired flamegraphs during cleanup' do
+      graph[:started] -= 2000
+      store.save(graph)
+      store.cleanup_cache
+      expect(store.flamegraphs('alice')).to be_empty
+    end
+  end
+
   include_examples "snapshots storage", Rack::MiniProfiler::MemoryStore.new
 
   context 'page struct' do

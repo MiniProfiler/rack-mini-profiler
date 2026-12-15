@@ -89,14 +89,6 @@ module Rack
       def self.valid?(text)
         String === text && text.bytesize.between?(1, MAX_BYTES) && text.encoding == Encoding::UTF_8 && text.valid_encoding?
       end
-
-      def self.owner(value)
-        return unless String === value || Integer === value || Symbol === value
-
-        text = value.to_s
-        return unless text.ascii_only? || text.encoding == Encoding::UTF_8
-        text if text.valid_encoding? && !text.strip.empty?
-      end
     end
   end
 end

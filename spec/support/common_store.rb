@@ -275,3 +275,44 @@ RSpec.shared_examples "snapshots storage" do |store|
     end
   end
 end
+
+RSpec.shared_examples 'flamegraph history' do
+  let(:graph) do
+    Rack::MiniProfiler::TimerStruct::Page.new(
+      'REQUEST_METHOD' => 'POST', 'PATH_INFO' => '/orders', 'QUERY_STRING' => 'token=secret'
+    ).tap do |page|
+      page[:user] = 'alice'
+      page[:has_flamegraph] = true
+      page[:flamegraph] = { samples: 1 }
+      page.root.record_time(12.5)
+    end
+  end
+
+  it 'does not turn invalid user data into a different identity when re-saving' do
+    graph[:user] = "\xFF".b
+    store.save(graph)
+    store.save(store.load(graph[:id]))
+    expect(store.flamegraphs("\uFFFD")).to be_empty
+  end
+
+  it 'keeps non-UTF-8 paths and missing durations consistent across re-saves' do
+    graph[:request_path] = "/caf\xE9".dup.force_encoding('ISO-8859-1')
+    graph.root[:duration_milliseconds] = nil
+    store.save(graph)
+    store.save(store.load(graph[:id]))
+    expect(store.flamegraphs('alice')).to match([include(path: '/café', duration: 0)])
+  end
+
+  it 'lists only metadata for the owner and never duplicates a re-saved graph' do
+    store.save(graph)
+    store.save(store.load(graph[:id]))
+    ordinary = Rack::MiniProfiler::TimerStruct::Page.new({})
+    ordinary[:user] = 'alice'
+    store.save(ordinary)
+    expect(store).not_to receive(:load)
+    expect(store.flamegraphs('bob')).to be_empty
+    expect(store.flamegraphs('alice')).to eq([
+      { id: graph[:id], path: '/orders', method: 'POST', started_at: graph[:started_at], duration: 12.5 }
+    ])
+  end
+end

@@ -12,6 +12,23 @@ describe Rack::MiniProfiler::RedisStore do
   let(:page_structs) { [Rack::MiniProfiler::TimerStruct::Page.new({}),
                         Rack::MiniProfiler::TimerStruct::Page.new({})] }
 
+  it_behaves_like 'flamegraph history' do
+    it 'skips evicted pages without reading their payloads' do
+      store.save(graph)
+      store.send(:redis).del("#{store.prefix}:page:#{graph[:id]}")
+      expect(store.flamegraphs('alice')).to be_empty
+    end
+
+    it 'expires old entries even when a newer capture keeps the index alive' do
+      allow(store).to receive(:wall_time).and_return(100)
+      store.save(graph)
+      allow(store).to receive(:wall_time).and_return(105)
+      graph[:id] = 'new'
+      store.save(graph)
+      expect(store.flamegraphs('alice').map { |row| row[:id] }).to eq(['new'])
+    end
+  end
+
   include_examples "snapshots storage", Rack::MiniProfiler::RedisStore.new(db: 2, expires_in: 4)
 
   context 'establishing a connection to something other than the default' do

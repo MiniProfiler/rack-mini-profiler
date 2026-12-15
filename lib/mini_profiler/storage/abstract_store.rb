@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'json'
+
 module Rack
   class MiniProfiler
     class AbstractStore
@@ -93,6 +95,12 @@ module Rack
         data
       end
 
+      # Optional: return this user's saved { id:, method:, path:, started_at:, duration: }
+      # summaries (times in ms), without loading StackProf payloads.
+      def flamegraphs(user)
+        raise NotImplementedError.new("flamegraphs is not implemented")
+      end
+
       private
 
       def wall_time
@@ -101,6 +109,27 @@ module Rack
 
       def valid_cycle_at?(cycle_at, now, timeout)
         (Float === cycle_at || Integer === cycle_at) && cycle_at > now && cycle_at <= now + timeout * 2
+      end
+
+      # A failed secondary index must not invalidate a saved graph's direct link.
+      def index_flamegraph(page)
+        return unless page[:flamegraph]
+        owner = TimerStruct::Page.owner(page[:user])
+        yield(owner, page.flamegraph_summary) if owner
+      rescue StandardError => e
+        MiniProfiler.config.storage_failure&.call(e)
+      end
+
+      def parse_flamegraph_summary(raw)
+        return unless raw
+        raw = raw.dup.force_encoding(Encoding::UTF_8) unless raw.encoding == Encoding::UTF_8
+        row = ::JSON.parse(raw, symbolize_names: true) if raw.valid_encoding?
+        return unless Hash === row && String === row[:id] && String === row[:method] && String === row[:path]
+        return unless Integer === row[:started_at] && Numeric === row[:duration] && row[:duration].finite?
+
+        row
+      rescue ::JSON::ParserError, EncodingError
+        nil
       end
     end
   end

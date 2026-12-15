@@ -12,11 +12,14 @@ function timingLabel(name) {
 }
 
 function ActionLinks({ page, options }) {
-  const { path, snapshotGroup, snapshotsSupported } = options;
+  const { path, snapshotGroup, snapshotsSupported, flamegraphsSupported } = options;
   const id = encodeURIComponent(page.id);
   return (
     <>
       {snapshotsSupported && <a class="profiler-snapshots-page-link" href={`${path}snapshots`}>snapshots</a>}
+      {flamegraphsSupported && (
+        <a class="profiler-flamegraphs-page-link" href={`${path}flamegraphs`}>flamegraph history</a>
+      )}
       {page.has_flamegraph && (
         <a href={`${path}flamegraph?id=${id}`} class="profiler-show-flamegraph" target="_blank">flamegraph</a>
       )}

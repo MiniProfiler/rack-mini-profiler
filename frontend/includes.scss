@@ -870,3 +870,45 @@ $zindex: 2147483640; // near 32bit max 2147483647
     }
   }
 }
+
+.mp-flamegraphs {
+  margin: 0;
+  background: #fff;
+  color: $textColor;
+  font: 14px/1.5 $normalFonts;
+  font-variant-numeric: tabular-nums;
+
+  main { max-width: 960px; margin: 32px auto; padding: 0 16px; }
+  header, form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  header { justify-content: space-between; }
+  h1 { margin: 0; font-size: 22px; color: $numberColor; }
+  input, button {
+    padding: 6px 12px;
+    border: 1px solid $buttonBorderColor;
+    border-radius: 5px;
+    font: inherit;
+  }
+  input { flex: 1; min-width: 0; }
+  button { background: $anchorColor; color: white; border-color: $anchorColor; cursor: pointer; }
+  button:hover { background: $numberColor; }
+  a { color: $anchorColor; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  p { color: $mutedColor; overflow-wrap: anywhere; }
+
+  main > div { border: 1px solid $buttonBorderColor; border-radius: 8px; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; text-align: left; }
+  th, td { padding: 9px 14px; white-space: nowrap; }
+  th, tbody tr:hover { background: $subtle; }
+  th { color: $mutedColor; font-size: 13px; }
+  td { border-top: 1px solid $buttonBorderColor; }
+  td:first-child { color: $mutedColor; }
+  td:nth-child(2) { font: 600 13px $codeFonts; }
+  td:nth-child(3) { width: 100%; min-width: 10em; font-family: $codeFonts; white-space: normal; overflow-wrap: anywhere; }
+  th:last-child, td:last-child { text-align: right; }
+
+  @media (max-width: 600px) {
+    th, td { padding: 8px 5px; font-size: 12px; }
+    td:first-child { white-space: normal; }
+    td:nth-child(3) { min-width: 6em; }
+  }
+}

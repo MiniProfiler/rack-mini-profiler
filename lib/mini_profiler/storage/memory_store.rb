@@ -96,6 +96,17 @@ module Rack
         }
       end
 
+      def flamegraphs(user)
+        return [] unless (target = TimerStruct::Page.owner(user))
+
+        @timer_struct_lock.synchronize do
+          @timer_struct_cache.each_value.filter_map do |page|
+            next unless page[:flamegraph] && TimerStruct::Page.owner(page[:user]) == target
+            page.flamegraph_summary if String === page[:id] && Integer === page[:started_at]
+          end
+        end
+      end
+
       def set_unviewed(user, id)
         @user_view_lock.synchronize {
           @user_view_cache[user] ||= []

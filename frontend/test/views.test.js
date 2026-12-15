@@ -289,6 +289,17 @@ test('the snapshots link respects storage support and defaults to visible for ol
   }
 });
 
+test('flamegraph history requires explicit storage support, independently of snapshots', async t => {
+  for (const supported of [undefined, 'false', 'true']) {
+    const settings = { path: '/app/profiles/', snapshotsSupported: 'false', flamegraphsSupported: supported };
+    const { document } = await loadProfiler(t, { page: makePage({ has_flamegraph: true }), settings });
+    const history = document.querySelector('.profiler-flamegraphs-page-link');
+    assert.equal(!!history, supported === 'true');
+    if (history) assert.equal(history.getAttribute('href'), '/app/profiles/flamegraphs');
+    assert.ok(document.querySelector('.profiler-show-flamegraph'));
+  }
+});
+
 test('snapshot groups link to their server-provided URLs and display names literally', async t => {
   const url = '/mini-profiler-resources/snapshots?group_name=x';
   const snapshots = { page: 'overview', list: [

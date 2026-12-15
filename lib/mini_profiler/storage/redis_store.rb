@@ -19,7 +19,18 @@ module Rack
       end
 
       def save(page_struct)
-        redis.setex prefixed_id(page_struct[:id]), @expires_in_seconds, page_struct.to_storage_json
+        result = redis.setex prefixed_id(page_struct[:id]), @expires_in_seconds, page_struct.to_storage_json
+        return false if result == false
+
+        index_flamegraph(page_struct) do |owner, summary|
+          now, key = wall_time, flamegraphs_key(owner)
+          redis.multi do |tx|
+            tx.zremrangebyscore(key, '-inf', now)
+            tx.zadd(key, now + @expires_in_seconds, ::JSON.generate(summary))
+            tx.expire(key, @expires_in_seconds)
+          end
+        end
+        result
       end
 
       def load(id)
@@ -30,6 +41,18 @@ module Rack
         page = TimerStruct::Page.from_storage_json(raw)
         redis.del(key) unless page
         page
+      end
+
+      def flamegraphs(user)
+        return [] unless (target = TimerStruct::Page.owner(user))
+        key = flamegraphs_key(target)
+        redis.zremrangebyscore(key, '-inf', wall_time)
+        rows = redis.zrange(key, 0, -1).filter_map { |raw| parse_flamegraph_summary(raw) }
+        return [] if rows.empty?
+
+        # A page can be evicted before the index expires. Check keys, not payloads.
+        ttls = redis.pipelined { |pipe| rows.each { |row| pipe.ttl(prefixed_id(row[:id])) } }
+        rows.reject.with_index { |_, i| ttls[i] == -2 }
       end
 
       def set_unviewed(user, id)
@@ -262,6 +285,10 @@ unviewed_ids: #{get_unviewed_ids(user)}
       def prefixed_id(id)
         # Metadata keys all start with a dash after the store prefix.
         "#{@prefix}:page:#{id}"
+      end
+
+      def flamegraphs_key(user)
+        "#{@prefix}-flamegraphs-#{Digest::SHA256.hexdigest(user)}"
       end
 
       def redis
