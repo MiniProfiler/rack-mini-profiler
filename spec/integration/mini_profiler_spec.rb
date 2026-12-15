@@ -651,6 +651,52 @@ describe Rack::MiniProfiler do
     end
   end
 
+  describe 'middleware authorization_mode configuration' do
+    let(:inner_app) do
+      lambda do |env|
+        Rack::MiniProfiler.authorize_request if env['PATH_INFO'] == '/explicitly-allowed'
+        [200, { Rack::CONTENT_TYPE => 'text/html' }, +"<html><body><h1>Hi</h1></body></html>"]
+      end
+    end
+
+    [
+      { authorization_mode: :whitelist },
+      { authorization_mode: 'whitelist' },
+      { 'authorization_mode' => 'whitelist' }
+    ].each do |opts|
+      it "normalizes deprecated #{opts.inspect} and enforces authorization" do
+        middleware = nil
+        expect { middleware = Rack::MiniProfiler.new(inner_app, opts) }.to output(/deprecated/).to_stderr
+
+        unauth = Rack::MockRequest.new(middleware).get('/html')
+        expect(unauth.headers['X-MiniProfiler-Ids']).to be_nil
+        expect(unauth.body).not_to include('mini-profiler')
+
+        first_auth = Rack::MockRequest.new(middleware).get('/explicitly-allowed')
+        cookie = Array(first_auth.set_cookie_header).first.split(';').first
+        second_auth = Rack::MockRequest.new(middleware).get('/explicitly-allowed', 'HTTP_COOKIE' => cookie)
+        expect(second_auth.headers['X-MiniProfiler-Ids']).not_to be_nil
+      end
+    end
+
+    it 'normalizes string "allow_authorized" without deprecation warning and enforces authorization' do
+      middleware = nil
+      expect { middleware = Rack::MiniProfiler.new(inner_app, authorization_mode: 'allow_authorized') }
+        .not_to output(/deprecat/i).to_stderr
+
+      unauth = Rack::MockRequest.new(middleware).get('/html')
+      expect(unauth.headers['X-MiniProfiler-Ids']).to be_nil
+      expect(unauth.body).not_to include('mini-profiler')
+
+      forged = Rack::MockRequest.new(middleware).get('/html', 'HTTP_COOKIE' => '__profilin=p=t,a=invalid')
+      expect(forged.headers['X-MiniProfiler-Ids']).to be_nil
+    end
+
+    it 'rejects invalid authorization_mode passed via middleware hash' do
+      expect { Rack::MiniProfiler.new(inner_app, authorization_mode: :bogus) }.to raise_error(ArgumentError)
+    end
+  end
+
   describe 'authorization mode :allow_authorized' do
     before do
       Rack::MiniProfiler.config.authorization_mode = :allow_authorized

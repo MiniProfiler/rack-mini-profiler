@@ -10,7 +10,7 @@ module Rack
       end
 
       def self.attributes
-        @attributes
+        superclass.respond_to?(:attributes) ? superclass.attributes + (@attributes || []) : (@attributes || [])
       end
 
       def self.default
@@ -103,17 +103,21 @@ module Rack
       # redefined - since the accessor defines it first
       undef :authorization_mode=
       def authorization_mode=(mode)
-        if mode == :whitelist
+        case mode
+        when :allow_all, 'allow_all'
+          @authorization_mode = :allow_all
+        when :allow_authorized, 'allow_authorized'
+          @authorization_mode = :allow_authorized
+        when :whitelist, 'whitelist'
           warn "[DEPRECATION] `:whitelist` authorization mode is deprecated. Please use `:allow_authorized` instead."
-
-          mode = :allow_authorized
+          @authorization_mode = :allow_authorized
+        else
+          raise ArgumentError, "unknown authorization_mode #{mode.inspect}. Expected :allow_all or :allow_authorized"
         end
+      end
 
-        warn <<~DEP unless mode == :allow_authorized || mode == :allow_all
-          [DEPRECATION] unknown authorization mode #{mode}. Expected `:allow_all` or `:allow_authorized`.
-        DEP
-
-        @authorization_mode = mode
+      def authorization_required?
+        authorization_mode != :allow_all
       end
 
       undef :agent_high_max_bytes=
@@ -146,23 +150,22 @@ module Rack
       end
 
       def merge!(config)
-        if config
-          if Hash === config
-            config.each do |k, v|
-              case k.to_s
-              when 'agent_high_max_bytes'
-                self.agent_high_max_bytes = v
-              when 'on_profile_complete'
-                self.on_profile_complete = v
-              else
-                instance_variable_set "@#{k}", v
-              end
+        return unless config
+
+        if Hash === config
+          attrs = self.class.attributes
+          config.each do |k, v|
+            key = :"#{k}"
+            if attrs.include?(key)
+              public_send(:"#{key}=", v)
+            else
+              instance_variable_set "@#{key}", v
             end
-          else
-            self.class.attributes.each { |k|
-              v = config.send k
-              instance_variable_set "@#{k}", v if v
-            }
+          end
+        else
+          self.class.attributes.each do |k|
+            v = config.send(k)
+            public_send(:"#{k}=", v) if v || (k == :authorization_mode && !v.nil?)
           end
         end
       end

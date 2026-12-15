@@ -186,7 +186,7 @@ module Rack
       outer_context = current
       outer_auth_state = Thread.current[:mp_authorization]
       start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      initial_authorized = outer_auth_state&.authorized unless @config.authorization_mode == :allow_authorized
+      initial_authorized = outer_auth_state&.authorized unless @config.authorization_required?
       Thread.current[:mp_authorization] = AuthorizationState.new(initial_authorized)
       client_settings = ClientSettings.new(env, @storage, start)
 
@@ -218,7 +218,7 @@ module Rack
       requests_page = path == '/rack-mini-profiler/requests'
 
       if skip_it || (
-        @config.authorization_mode == :allow_authorized &&
+        @config.authorization_required? &&
         !(requests_page && MiniProfiler.request_authorized?) &&
         !client_settings.has_valid_cookie?
       )
@@ -271,7 +271,7 @@ module Rack
       # remember that profiling is not disabled (ie enabled)
       client_settings.disable_profiling = false
 
-      if requests_page && @config.authorization_mode == :allow_authorized
+      if requests_page && @config.authorization_required?
         # The viewer has no controller. A valid cookie permits rendering it, not
         # running debugging commands or extending the application's authorization.
         MiniProfiler.create_current(env, @config)
@@ -693,7 +693,7 @@ module Rack
     private
 
     def discard_profile?
-      current&.discard || (config.authorization_mode == :allow_authorized && !MiniProfiler.request_authorized?)
+      current&.discard || (config.authorization_required? && !MiniProfiler.request_authorized?)
     end
 
     def profile_memory_async(env, client_settings, start)

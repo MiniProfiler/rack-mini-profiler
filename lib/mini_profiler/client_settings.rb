@@ -52,7 +52,7 @@ module Rack
       def handle_cookie(result, preserve_cookie: false)
         status, headers, _body = result
 
-        if (MiniProfiler.config.authorization_mode == :allow_authorized && !MiniProfiler.request_authorized?)
+        if MiniProfiler.config.authorization_required? && !MiniProfiler.request_authorized?
           # this is non-obvious, don't kill the profiling cookie on errors or short requests
           # this ensures that stuff that never reaches the rails stack does not kill profiling
           if !preserve_cookie && status.to_i >= 200 && status.to_i < 300 && ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - @start) > 0.1)
@@ -71,7 +71,7 @@ module Rack
           # A profiler page validated the cookie but did not run application
           # authorization. Never upgrade a rotating token to a newer one here.
           tokens = @allowed_tokens & @orig_auth_tokens
-        elsif MiniProfiler.request_authorized? && MiniProfiler.config.authorization_mode == :allow_authorized
+        elsif MiniProfiler.request_authorized? && MiniProfiler.config.authorization_required?
           tokens = @allowed_tokens ||= @store.allowed_tokens
           tokens_changed = !@orig_auth_tokens || ((tokens - @orig_auth_tokens).length > 0)
         end
@@ -102,7 +102,7 @@ module Rack
       def has_valid_cookie?
         valid_cookie = !@cookie.nil?
 
-        if (MiniProfiler.config.authorization_mode == :allow_authorized) && valid_cookie
+        if MiniProfiler.config.authorization_required? && valid_cookie
           begin
             @allowed_tokens ||= @store.allowed_tokens
           rescue => e
