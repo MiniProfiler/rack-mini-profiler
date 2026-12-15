@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
+require 'logger'
 require 'zlib'
 
 describe Rack::MiniProfiler::SnapshotsTransporter do
-  let(:url) { 'http://example.com/dest' }
+  let(:url) { 'https://example.com/dest' }
   let(:transporter) do
     config = Rack::MiniProfiler.config
     config.snapshots_transport_destination_url = url
@@ -148,6 +149,76 @@ describe Rack::MiniProfiler::SnapshotsTransporter do
         'Mini-Profiler-Transport-Auth' => 'somepasswordhere',
         'Content-Encoding' => 'gzip'
       }, times: 1) { |req| decompress(req.body) == json }
+  end
+
+  it 'counts network errors as failures and keeps the buffer' do
+    snapshot = Rack::MiniProfiler::TimerStruct::Page.new({})
+    stub_request(:post, url).to_raise(Errno::ECONNREFUSED)
+    transporter.ship(snapshot)
+    expect { transporter.flush_buffer }.to output(/Errno::ECONNREFUSED/).to_stderr
+    expect(Rack::MiniProfiler::SnapshotsTransporter.failed_http_requests_count).to eq(1)
+    expect(transporter.requests_interval).to eq(32)
+    expect(transporter.buffer).to eq([snapshot])
+  end
+
+  it 'keeps the worker alive and backs off when flushing raises unexpectedly' do
+    transporter.ship(Rack::MiniProfiler::TimerStruct::Page.new({}))
+    allow(transporter).to receive(:flush_buffer).and_raise(NoMethodError)
+    expect { transporter.send(:safe_flush) }.to output(/NoMethodError/).to_stderr
+    expect(transporter.requests_interval).to eq(32)
+  end
+
+  describe 'destination security' do
+    def build(url, allow_http: nil)
+      config = Rack::MiniProfiler::Config.default
+      config.snapshots_transport_destination_url = url
+      config.snapshots_transport_auth_key = 'somepasswordhere'
+      config.snapshots_transport_allow_http = allow_http unless allow_http.nil?
+      transporter = described_class.new(config)
+      transporter.instance_variable_set(:@testing, true)
+      transporter
+    end
+
+    it 'refuses plain http to a remote host and never sends the auth key' do
+      transporter = nil
+      expect { transporter = build('http://example.com/dest') }.to output(/must use https/).to_stderr
+      transporter.ship(Rack::MiniProfiler::TimerStruct::Page.new({}))
+      expect(transporter.buffer).to be_empty
+      transporter.flush_buffer
+      expect(a_request(:any, /example\.com/)).not_to have_been_made
+    end
+
+    it 'logs to config.logger when set' do
+      config = Rack::MiniProfiler::Config.default
+      config.snapshots_transport_destination_url = 'http://example.com/dest'
+      config.logger = instance_double(Logger)
+      expect(config.logger).to receive(:warn).with(/must use https/)
+      described_class.new(config)
+    end
+
+    it 'rejects invalid and non-http destinations' do
+      expect { build('ftp://example.com/dest') }.to output(/must use https/).to_stderr
+      expect { build('http://exa mple.com') }.to output(/invalid/).to_stderr
+    end
+
+    it 'allows plain http to loopback hosts' do
+      %w[http://localhost:3000/dest http://127.0.0.1/dest http://[::1]:8080/dest].each do |loopback|
+        expect { build(loopback) }.not_to output.to_stderr
+      end
+      expect(described_class.secure_destination?(URI('http://localhost.example.com/'))).to eq(false)
+      expect(described_class.secure_destination?(URI('http://10.0.0.1/'))).to eq(false)
+      expect(described_class.secure_destination?(URI('https:///dest'))).to eq(false)
+      expect(described_class.secure_destination?(URI('ftp://example.com/'), allow_http: true)).to eq(false)
+    end
+
+    it 'allows plain http when explicitly enabled' do
+      transporter = build('http://example.com/dest', allow_http: true)
+      snapshot = Rack::MiniProfiler::TimerStruct::Page.new({})
+      stub_request(:post, 'http://example.com/dest').to_return(status: 200, body: '')
+      transporter.ship(snapshot)
+      transporter.flush_buffer
+      expect(transporter.buffer).to be_empty
+    end
   end
 
   def compress(body)

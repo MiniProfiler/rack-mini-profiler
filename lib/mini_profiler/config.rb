@@ -44,7 +44,9 @@ module Rack
           @on_profile_complete = nil
           @public_origin = nil
           @max_sql_param_length = 0 # disable sql parameter collection by default
-          @skip_sql_param_names = /password/ # skips parameters with the name password by default
+          # Same substrings as Rails' default filter_parameters. Only bind names are
+          # checked; positional binds, SQL literals and query strings are not filtered.
+          @skip_sql_param_names = /passw|email|secret|token|_key|crypt|salt|certificate|otp|ssn|cvv|cvc/i
           @enable_advanced_debugging_tools = false
           @snapshot_every_n_requests = -1
           @max_snapshot_groups = 50
@@ -67,6 +69,7 @@ module Rack
           @snapshots_transport_auth_key = nil
           @snapshots_redact_sql_queries = true
           @snapshots_transport_gzip_requests = false
+          @snapshots_transport_allow_http = false
           @enable_hotwire_turbo_drive_support = false
 
           @profile_parameter = "pp"
@@ -96,7 +99,8 @@ module Rack
       attr_accessor :snapshot_every_n_requests, :max_snapshots_per_group,
         :snapshot_hidden_custom_fields, :snapshots_transport_destination_url,
         :snapshots_transport_auth_key, :snapshots_redact_sql_queries,
-        :snapshots_transport_gzip_requests, :max_snapshot_groups
+        :snapshots_transport_gzip_requests, :max_snapshot_groups,
+        :snapshots_transport_allow_http
 
       # Deprecated options
       attr_accessor :use_existing_jquery

@@ -59,7 +59,6 @@ module Rack
       def serve_snapshot(env)
         return text_result(SNAPSHOTS_UNAVAILABLE, status: 404) unless @can_list_snapshots
 
-        MiniProfiler.authorize_request
         status = 200
         headers = { 'content-type' => 'text/html' }
         qp = Rack::Utils.parse_nested_query(env['QUERY_STRING'])

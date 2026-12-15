@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- [FIX] Keep the profiling cookie when serving profiler assets in `:allow_authorized` mode; slow asset responses no longer delete it.
+- [BREAKING CHANGE] The snapshots transporter requires an `https://` destination (plain `http://` is allowed for `localhost`/loopback hosts or with `config.snapshots_transport_allow_http = true`) and stays disabled with a warning otherwise. Network errors count as failed requests and back off instead of ending the transporter thread.
+- [CHANGED] `skip_sql_param_names` now defaults to Rails' `filter_parameters` list, matched case-insensitively (`/passw|email|secret|token|_key|crypt|salt|certificate|otp|ssn|cvv|cvc/i`), instead of `/password/`. Positional binds, SQL literals and query strings are still not filtered.
+- [BREAKING CHANGE] Remove the unused `TimerStruct::Client.init_instrumentation`, `TimerStruct::Client.instrument` and `Context#mpt_init`.
 - [FIX] Unconditionally HTML-escape all injected `<script id="mini-profiler">` attributes in a single pass, JSON/HTML-escape flamegraph page values, use query-only `?pp=help` links and mount-aware snapshot links, validate `SCRIPT_NAME`, `base_url_path`, and `assets_url` (requiring root-relative `/...` or explicit `http(s)://` URLs), and harden the browser UI against DOM clobbering (`#mini-profiler`, `#snapshots-data`, `#profiler-data`, `window.profiler`, `window.MiniProfiler`) and unsafe or `<base>`-redirected URLs.
 - [FIX] Generate profile IDs from the OS random source instead of `Kernel#rand`. IDs are now 26 lowercase hex characters. Only the profile's owner can attach browser timings or mark a shared result viewed.
 

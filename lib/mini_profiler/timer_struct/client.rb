@@ -7,23 +7,6 @@ module Rack
       # This class holds the client timings
       class Client < TimerStruct::Base
 
-        def self.init_instrumentation
-          %Q{
-            <script type="text/javascript">
-              mPt=function(){var t=[];return{t:t,probe:function(n){t.push({d:new Date(),n:n})}}}()
-            </script>
-          }
-        end
-
-        # used by Railtie to instrument asset_tag for JS / CSS
-        def self.instrument(name, orig)
-          probe = "<script>mPt.probe('#{name}')</script>".dup
-          wrapped = probe
-          wrapped << orig
-          wrapped << probe
-          wrapped
-        end
-
         def initialize(env = {})
           super
         end

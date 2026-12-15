@@ -34,19 +34,6 @@ describe Rack::MiniProfiler::TimerStruct::Client do
       end
     end
 
-    describe 'init_instrumentation' do
-      it "returns the body of mPt js function" do
-        expect(described.init_instrumentation).to match(/mPt/)
-      end
-    end
-
-    describe 'instrument' do
-      it "wraps the block with probe scripts" do
-        expected = "<script>mPt.probe('a')</script>b<script>mPt.probe('a')</script>b"
-        expect(described.instrument('a', 'b')).to eq(expected)
-      end
-    end
-
     describe 'with a simple request' do
       before do
         @client = described.init_from_form_data(fixture(:simple_client_request), new_page)

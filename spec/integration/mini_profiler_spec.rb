@@ -806,6 +806,18 @@ describe Rack::MiniProfiler do
       expect(last_response.set_cookie_header).to be_nil
     end
 
+    it "does not discard the authorization cookie when serving a slow asset" do
+      get '/explicitly-allowed'
+      authorization_cookie = last_response.set_cookie_header
+
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      allow(Process).to receive(:clock_gettime).and_return(start, start + 1)
+      get '/mini-profiler-resources/includes.js', nil, { cookie: authorization_cookie }
+
+      expect(last_response).to be_ok
+      expect(last_response.set_cookie_header).to be_nil
+    end
+
     describe 'per-request authorization for profiling actions' do
       before do
         Rack::MiniProfiler.config.enable_advanced_debugging_tools = true

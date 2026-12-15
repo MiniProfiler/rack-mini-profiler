@@ -239,6 +239,24 @@ describe Rack::MiniProfiler do
     end
   end
 
+  describe '.binds_to_params' do
+    before { Rack::MiniProfiler.config.max_sql_param_length = nil }
+
+    it 'redacts common sensitive bind names case-insensitively by default' do
+      sensitive = %w[password PASSWORD passwd encrypted_password api_key API_KEY access_token
+                     secret client_secret salt otp_code email ssn cvv cvc certificate_pem]
+      safe = %w[id name author_id created_at]
+      binds = (sensitive + safe).map { |name| [name, 'value'] }
+      params = Rack::MiniProfiler.binds_to_params(binds).to_h
+      sensitive.each { |name| expect(params[name]).to be_nil, "expected #{name} to be redacted" }
+      safe.each { |name| expect(params[name]).to eq('value') }
+    end
+
+    it 'cannot redact positional binds by name' do
+      expect(Rack::MiniProfiler.binds_to_params(['hunter2'])).to eq([['param', 'hunter2']])
+    end
+  end
+
   describe '.snapshots_transporter?' do
     it 'returns true only if both destination URL and auth key are set' do
       expect(Rack::MiniProfiler.snapshots_transporter?).to eq(false)

@@ -251,7 +251,8 @@ module Rack
           return serve_memory(env)
         end
 
-        return client_settings.handle_cookie(serve_file(env, file_name: file_name))
+        # Asset requests never run application authorization; keep the cookie.
+        return client_settings.handle_cookie(serve_file(env, file_name: file_name), preserve_cookie: true)
       end
 
       has_disable_cookie = client_settings.disable_profiling?
