@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [FIX] Unconditionally HTML-escape all injected `<script id="mini-profiler">` attributes in a single pass, JSON/HTML-escape flamegraph page values, use query-only `?pp=help` links and mount-aware snapshot links, validate `SCRIPT_NAME`, `base_url_path`, and `assets_url` (requiring root-relative `/...` or explicit `http(s)://` URLs), and harden the browser UI against DOM clobbering (`#mini-profiler`, `#snapshots-data`, `#profiler-data`, `window.profiler`, `window.MiniProfiler`) and unsafe or `<base>`-redirected URLs.
 - [FIX] Generate profile IDs from the OS random source instead of `Kernel#rand`. IDs are now 26 lowercase hex characters. Only the profile's owner can attach browser timings or mark a shared result viewed.
 
 - [FIX] Normalize and validate `authorization_mode` (accepting symbols and strings, raising `ArgumentError` for invalid values) in both `Config#authorization_mode=` and `Config#merge!`, and fail closed on authorization checks whenever the mode is not explicitly `:allow_all`.
@@ -14,7 +15,7 @@
 - [ADDED] Open a saved API request's interactive profile via `X-MiniProfiler-Results-Path`, or use `?pp=results` to return the HTML profile instead of the app response. [#377](https://github.com/MiniProfiler/rack-mini-profiler/issues/377)
 - [ADDED] Receive a timing summary for each completed application profile with `config.on_profile_complete`. [#392](https://github.com/MiniProfiler/rack-mini-profiler/issues/392)
 - [FIX] Honor `authorize_request` in `ActionController::Live` actions before the response commits. [#433](https://github.com/MiniProfiler/rack-mini-profiler/issues/433)
-- [FIX] Keep profiler assets and requests on the application origin when a page uses a cross-origin `<base>` tag. [#195](https://github.com/MiniProfiler/rack-mini-profiler/issues/195)
+- [CHANGED] Require `config.public_origin` (origin string, allowlist array, or trusted callable) to qualify profiler URLs on HTML pages containing a `<base>` tag; skip script injection (with a logger warning) on `<base>` pages when no trusted origin is configured or matched. [#195](https://github.com/MiniProfiler/rack-mini-profiler/issues/195)
 - [FIX] Stop advertising expired timings to the badge in `MemoryStore`, `FileStore` and `MemcacheStore` to avoid unnecessary 404s. [#71](https://github.com/MiniProfiler/rack-mini-profiler/issues/71)
 - [FIX] Skip script injection into transfer-encoded HTML to preserve HTTP chunk sizes and trailers. [#533](https://github.com/MiniProfiler/rack-mini-profiler/issues/533)
 - [FIX] Show the requests viewer with a valid profiling cookie in `:allow_authorized` mode and support explicit first-visit authorization in `pre_authorize_cb`. [#462](https://github.com/MiniProfiler/rack-mini-profiler/issues/462)

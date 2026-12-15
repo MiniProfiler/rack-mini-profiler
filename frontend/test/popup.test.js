@@ -60,9 +60,9 @@ test('sends Rack form data, deduplicates ids, and aggregates completed traces be
     w.performance.navigation = { redirectCount: 2 };
     w.mPt = { t: [{ n: 'setup', d: new Date(127) }] };
   });
-  assert.equal(find('link[rel=stylesheet]').getAttribute('href'), '/cdn/profiler.css');
+  assert.equal(find('link[rel=stylesheet]').getAttribute('href'), 'https://example.test/cdn/profiler.css');
   assert.equal(posts.length, 3);
-  assert.equal(posts[0].url, '/app/profiles/results');
+  assert.equal(posts[0].url, 'https://example.test/app/profiles/results');
   assert.equal(posts[0].headers['X-Requested-With'], 'XMLHttpRequest');
   assert.deepEqual(Object.fromEntries(posts[0].params), {
     id: 'a', popup: '1', 'clientPerformance[navigation][redirect_count]': '2',
@@ -96,8 +96,8 @@ test('sends Rack form data, deduplicates ids, and aggregates completed traces be
   find('.profiler-request').click();
   await tick();
   assert.match(find('.profiler-timings-summary').textContent, /3 Redis · 12.0%/);
-  assert.equal(find('.profiler-share-profiler-results').getAttribute('href'), '/app/profiles/results?id=a');
-  assert.equal(find('.profiler-show-flamegraph').getAttribute('href'), '/app/profiles/flamegraph?id=a');
+  assert.equal(find('.profiler-share-profiler-results').getAttribute('href'), 'https://example.test/app/profiles/results?id=a');
+  assert.equal(find('.profiler-show-flamegraph').getAttribute('href'), 'https://example.test/app/profiles/flamegraph?id=a');
   assert.equal(find('.profiler-more-actions').getAttribute('aria-haspopup'), 'dialog');
   find('.profiler-queries-show').click();
   await tick();
@@ -243,7 +243,7 @@ test('more loads session settings without replay, updates backtraces and runs on
   assert.ok(find('dialog[open]'));
   assert.equal(find('dialog .profiler-close[aria-label="Close dialog"]').textContent, '×');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, '/app/profiles/settings');
+  assert.equal(calls[0].url, 'https://example.test/app/profiles/settings');
   assert.equal(calls[0].method, 'GET');
   assert.equal(find('[aria-label="Trace detail"] [aria-pressed=true]').textContent, 'normal');
   assert.equal(find('dialog option[value=env]'), null);
@@ -347,8 +347,8 @@ test('agent preview copies Markdown from a saved POST without replaying it or re
   await click('dialog .profiler-copy');
   assert.equal(copied, markdown);
   assert.deepEqual(calls, [
-    ['/app/profiles/settings', 'GET'],
-    ['/app/profiles/results?id=a&format=md&detail=summary', 'GET'],
+    ['https://example.test/app/profiles/settings', 'GET'],
+    ['https://example.test/app/profiles/results?id=a&format=md&detail=summary', 'GET'],
   ]);
 });
 
@@ -392,7 +392,7 @@ test('full SQL downloads only a verified Markdown response, preserving the snaps
   assert.equal(file, 'profile-a.md');
   assert.equal(await blob.text(), 'SELECT 123');
   assert.equal(find('dialog pre'), null);
-  assert.equal(urls[2], '/mini-profiler-resources/results?id=a&format=md&detail=high&group=GET+%2Fbooks%26x');
+  assert.equal(urls[2], 'https://example.test/mini-profiler-resources/results?id=a&format=md&detail=high&group=GET+%2Fbooks%26x');
 });
 
 test('more rejects ordinary text responses instead of showing them as reports', async t => {
@@ -879,12 +879,162 @@ test('shows memory link next to flamegraph with mounted encoded URL only when ha
   const memory = find('.profiler-show-memory');
   assert.ok(memory);
   assert.equal(memory.textContent, 'memory');
-  assert.equal(memory.getAttribute('href'), '/app/profiles/memory?id=mem%2F1%3Fa%3Db%26c%2Bd');
+  assert.equal(memory.getAttribute('href'), 'https://example.test/app/profiles/memory?id=mem%2F1%3Fa%3Db%26c%2Bd');
   assert.equal(memory.getAttribute('target'), '_blank');
   assert.equal(memory.nextElementSibling, find('.profiler-share-profiler-results'));
 
   both.click();
   await tick();
   assert.equal(find('.profiler-show-flamegraph').nextElementSibling, find('.profiler-show-memory'));
-  assert.equal(find('.profiler-show-memory').getAttribute('href'), '/app/profiles/memory?id=both');
+  assert.equal(find('.profiler-show-memory').getAttribute('href'), 'https://example.test/app/profiles/memory?id=both');
+});
+
+test('ignores clobbered #mini-profiler elements and rejects unsafe data-path and data-css-url values', async t => {
+  const { posts, find, window } = await popup(t, {
+    ids: 'a', path: '/app/mp/', cssUrl: '/app/mp/includes.css', htmlContainer: 'div[data-role="app"]',
+  }, w => {
+    const decoy = w.document.createElement('div');
+    decoy.id = 'mini-profiler';
+    decoy.dataset.authorized = 'true';
+    decoy.dataset.path = 'javascript:alert(1)//';
+    decoy.dataset.cssUrl = 'https://evil.test/steal.css';
+    w.document.body.prepend(decoy);
+
+    const inertScript = w.document.createElement('script');
+    inertScript.id = 'mini-profiler';
+    inertScript.type = 'text/plain';
+    inertScript.dataset.path = 'https://evil.test/mp/';
+    w.document.head.prepend(inertScript);
+
+    const target = w.document.createElement('div');
+    target.dataset.role = 'app';
+    w.document.body.appendChild(target);
+  });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, 'https://example.test/app/mp/results');
+  assert.equal(find('link[rel=stylesheet]').getAttribute('href'), 'https://example.test/app/mp/includes.css');
+  assert.equal(find('.profiler-results').parentElement.dataset.role, 'app');
+  assert.equal(window.MiniProfiler.shareUrl('a'), 'https://example.test/app/mp/results?id=a');
+
+  const badPaths = [
+    'javascript:alert(1)//',
+    'https://evil.test/mp/',
+    '//evil.test/mp/',
+    '/\\evil.test/mp/',
+    '/mp/\n',
+    'https://user@example.test/mp/',
+    '/a/../b/',
+    '/a/%2e%2e//evil.test/',
+    '/%2e%2e//evil.test/',
+    '/bad?x=1',
+    'relative/',
+  ];
+  for (const badPath of badPaths) {
+    const result = await popup(t, { ids: 'a', path: badPath });
+    assert.equal(result.posts.length, 0, `expected ${badPath} to abort init`);
+    assert.equal(result.find('.profiler-results'), null, `expected ${badPath} not to mount UI`);
+    assert.equal(result.find('link[rel=stylesheet]'), null, `expected ${badPath} not to load stylesheet`);
+    assert.equal(result.api.shareUrl('a'), '');
+    assert.equal(result.api.showTotalSqlCount(), false);
+  }
+
+  const sameOrigin = await popup(t, {
+    ids: 'a', path: 'https://example.test/mounted/mp/', cssUrl: 'javascript:alert(1)', htmlContainer: '[invalid',
+  });
+  assert.equal(sameOrigin.posts.length, 1);
+  assert.equal(sameOrigin.posts[0].url, 'https://example.test/mounted/mp/results');
+  assert.equal(sameOrigin.find('link[rel=stylesheet]'), null);
+  assert.equal(sameOrigin.find('.profiler-results').parentElement, sameOrigin.window.document.body);
+});
+
+test('prefers document.currentScript over trailing spoof scripts, preserves connected permanent scripts, and resists DOM clobbering', async t => {
+  const { posts, find, window } = await popup(t, { ids: 'a', path: '/real/mp/' }, w => {
+    const real = w.document.getElementById('mini-profiler');
+    real.src = '/real/mp/includes.js';
+    // Append a trailing external spoof script so fallback alone would pick it.
+    const spoof = w.document.createElement('script');
+    spoof.id = 'mini-profiler';
+    spoof.src = 'https://evil.test/includes.js';
+    spoof.dataset.authorized = 'true';
+    spoof.dataset.path = 'https://evil.test/mp/';
+    w.document.body.appendChild(spoof);
+    Object.defineProperty(w.document, 'currentScript', { configurable: true, get: () => real });
+
+    const fakeSnapshots = w.document.createElement('div');
+    fakeSnapshots.id = 'snapshots-data';
+    fakeSnapshots.textContent = JSON.stringify({ page: 'overview', list: [{ name: 'x', url: 'javascript:alert(1)' }] });
+    w.document.body.appendChild(fakeSnapshots);
+
+    const fakeProfilerScript = w.document.createElement('script');
+    fakeProfilerScript.id = 'profiler-data';
+    fakeProfilerScript.type = 'application/json';
+    fakeProfilerScript.textContent = '{}';
+    w.document.body.appendChild(fakeProfilerScript);
+
+    const img = w.document.createElement('img');
+    img.setAttribute('name', 'profiler');
+    w.document.body.appendChild(img);
+    w.profiler = img;
+
+    const clobberedApi = w.document.createElement('form');
+    clobberedApi.setAttribute('name', 'MiniProfiler');
+    const cleanUpInput = w.document.createElement('input');
+    cleanUpInput.setAttribute('name', 'cleanUp');
+    clobberedApi.appendChild(cleanUpInput);
+    w.document.body.appendChild(clobberedApi);
+    w.MiniProfiler = clobberedApi;
+
+    const fullResultDiv = w.document.createElement('div');
+    fullResultDiv.className = 'profiler-result-full';
+    w.document.body.appendChild(fullResultDiv);
+  });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, 'https://example.test/real/mp/results');
+  assert.equal(find('.snapshots-table'), null);
+  assert.ok(find('.profiler-results'));
+
+  // Re-evaluating a second script while the original permanent script stays connected preserves the badge.
+  const firstApi = window.MiniProfiler;
+  const second = window.document.createElement('script');
+  second.id = 'mini-profiler';
+  second.dataset.authorized = 'true';
+  second.dataset.path = '/other/mp/';
+  window.document.head.appendChild(second);
+  Object.defineProperty(window.document, 'currentScript', { configurable: true, get: () => second });
+  window.eval(bundle);
+  assert.equal(window.MiniProfiler, firstApi);
+  assert.equal(posts.length, 1);
+});
+
+test('allows an explicit CDN for CSS but resolves profiler paths locally', async t => {
+  const cssUrl = 'https://cdn.test/profiler.css?v=1';
+  const { api, find } = await popup(t, { path: '/mp', cssUrl });
+  assert.equal(find('link[rel=stylesheet]').href, cssUrl);
+  assert.equal(api.shareUrl('a'), 'https://example.test/mp/results?id=a');
+});
+
+test('keeps requests, stylesheet and links local despite a foreign base and disables replay for invalid mounts', async t => {
+  const calls = [];
+  const { posts, find, click } = await popup(t, {
+    ids: 'a', path: '/app/mp/', cssUrl: '/app/mp/includes.css',
+  }, w => {
+    dialogSupport(w);
+    const base = w.document.createElement('base');
+    base.href = 'https://other.example/sub/';
+    w.document.head.prepend(base);
+    w.fetch = async url => {
+      calls.push(String(url));
+      return Response.json({ ...settings, scriptName: null });
+    };
+  });
+  assert.equal(find('link[rel=stylesheet]').href, 'https://example.test/app/mp/includes.css');
+  assert.equal(new URL(posts[0].url, 'https://other.example/sub/').href, 'https://example.test/app/mp/results');
+  posts[0].finish({ ...page('a'), request_method: 'GET', request_path: '/a', name: '/a' });
+  await tick();
+  await click('.profiler-request');
+  assert.equal(find('.profiler-share-profiler-results').href, 'https://example.test/app/mp/results?id=a');
+  await click('.profiler-more-actions');
+  assert.equal(calls[0], 'https://example.test/app/mp/settings');
+  // Invalid server mount (scriptName: null) disables GET replay rather than replaying at root.
+  assert.equal(find('.profiler-run'), null);
 });

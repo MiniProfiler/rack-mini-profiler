@@ -1,5 +1,34 @@
 const hiddenKey = 'rack-mini-profiler-start-hidden';
 
+// Resolve root-relative URLs against the page origin, never the document's <base>.
+function httpUrl(value) {
+  if (typeof value !== 'string' || /[\x00-\x1f\x7f\\]/.test(value)) return null;
+  if (value.startsWith('/') && !value.startsWith('//')) value = location.origin + value;
+  if (!/^https?:\/\//i.test(value)) return null;
+
+  // Reject parent segments before URL normalizes them away.
+  const path = value.split(/[?#]/, 1)[0].replace(/%2e/gi, '.');
+  if (path.split('/').includes('..')) return null;
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || url.pathname.startsWith('//')) return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+export function safeLocalUrl(value) {
+  const url = httpUrl(value);
+  return url?.origin === location.origin ? url.href : null;
+}
+
+export function safePath(value) {
+  const href = safeLocalUrl(value);
+  if (!href || /[?#]/.test(href)) return null;
+  return href.endsWith('/') ? href : `${href}/`;
+}
+
 export function readOptions({ dataset: data }) {
   let startHidden = data.startHidden === 'true';
   try {
@@ -10,12 +39,12 @@ export function readOptions({ dataset: data }) {
   }
   return {
     version: data.version,
-    path: data.path,
-    cssUrl: data.cssUrl,
+    path: safePath(data.path),
+    cssUrl: httpUrl(data.cssUrl)?.href, // Stylesheets may use an explicit CDN.
     currentId: data.currentId,
     ids: (data.ids || '').split(',').filter(Boolean),
-    renderHorizontalPosition: data.horizontalPosition || 'left',
-    renderVerticalPosition: data.verticalPosition || 'top',
+    renderHorizontalPosition: data.horizontalPosition === 'right' ? 'right' : 'left',
+    renderVerticalPosition: data.verticalPosition === 'bottom' ? 'bottom' : 'top',
     showTrivial: data.trivial === 'true',
     showChildrenTime: data.children === 'true',
     maxTracesToShow: parseInt(data.maxTraces || '20', 10),

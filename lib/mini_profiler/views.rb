@@ -1,13 +1,21 @@
 # frozen_string_literal: true
+require 'uri'
+
 module Rack
   class MiniProfiler
     module Views
+      SAFE_ROOT_RELATIVE_PATH = %r{\A/(?!/)[A-Za-z0-9._~%@+/-]+\z}.freeze
+
       def resources_root
         @resources_root ||= ::File.expand_path("../../html", __FILE__)
       end
 
       def share_template
         @share_template ||= ERB.new(::File.read(::File.expand_path("../html/share.html", ::File.dirname(__FILE__))))
+      end
+
+      def profile_script_template
+        @profile_script_template ||= ::File.read(::File.expand_path('../html/profile_handler.js', ::File.dirname(__FILE__))).freeze
       end
 
       def get_csp_nonce(env, response_headers = {})
@@ -28,7 +36,7 @@ module Rack
 
       def generate_html(page_struct, env, result_json = page_struct.to_json)
         # double-assigning to suppress "assigned but unused variable" warnings
-        path = path = "#{env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME']}#{@config.base_url_path}"
+        path = path = public_base_path(env).to_s
         version = version = MiniProfiler::ASSET_VERSION
         json = json = html_safe_json(result_json)
         includes = includes = get_profile_script(env, include_ids: false)
@@ -45,17 +53,24 @@ module Rack
       # * you have disabled auto append behaviour throught :auto_inject => false flag
       # * you do not want script to be automatically appended for the current page. You can also call cancel_auto_inject
       def get_profile_script(env, response_headers = {}, absolute_urls: false, include_ids: true)
-        if absolute_urls
-          origin = request_origin(env)
-          return +'' unless origin
+        base_path = public_base_path(env)
+        unless base_path
+          @config.logger&.warn('MiniProfiler skipped script injection due to invalid mount or base_url_path')
+          return +''
         end
-        path = qualify_root_relative_url(public_base_path(env), origin)
+
+        if absolute_urls
+          origin = configured_origin(env)
+          unless origin
+            @config.logger&.warn('MiniProfiler skipped script injection on a <base> page because config.public_origin is not configured or did not match')
+            return +''
+          end
+        end
+        path = qualify_root_relative_url(base_path, origin)
         version = MiniProfiler::ASSET_VERSION
         if @config.assets_url
-          url = @config.assets_url.call('rack-mini-profiler.js', version, env)
-          css_url = @config.assets_url.call('rack-mini-profiler.css', version, env)
-          url = qualify_root_relative_url(url, origin) if url
-          css_url = qualify_root_relative_url(css_url, origin) if css_url
+          url = safe_asset_url(@config.assets_url.call('rack-mini-profiler.js', version, env), origin)
+          css_url = safe_asset_url(@config.assets_url.call('rack-mini-profiler.css', version, env), origin)
         end
 
         url = "#{path}includes.js?v=#{version}" if !url
@@ -89,16 +104,13 @@ module Rack
           settings[:ids]       = ids_comma_separated(env)
           settings[:currentId] = current.page_struct[:id]
         else
-          settings[:ids]       = []
+          settings[:ids]       = ""
           settings[:currentId] = ""
         end
 
-        # TODO : cache this snippet
-        script = ::File.read(::File.expand_path('../html/profile_handler.js', ::File.dirname(__FILE__)))
-        # replace the variables
-        settings.each do |k, v|
-          regex = Regexp.new("\\{#{k}\\}")
-          script.gsub!(regex) { v.to_s }
+        script = profile_script_template.gsub(/\{(\w+)\}/) do |match|
+          key = $1.to_sym
+          settings.key?(key) ? CGI.escapeHTML(settings[key].to_s) : match
         end
 
         current.inject_js = false if current
@@ -120,13 +132,13 @@ module Rack
       end
 
       def make_link(postfix, env)
-        link = env["PATH_INFO"] + "?" + env["QUERY_STRING"].sub("#{@config.profile_parameter}=help", "#{@config.profile_parameter}=#{postfix}")
-        "#{@config.profile_parameter}=<a href='#{ERB::Util.html_escape(link)}'>#{postfix}</a>"
+        query = env["QUERY_STRING"].to_s.sub("#{@config.profile_parameter}=help", "#{@config.profile_parameter}=#{postfix}")
+        "#{CGI.escapeHTML(@config.profile_parameter.to_s)}=<a href='?#{CGI.escapeHTML(query)}'>#{postfix}</a>"
       end
 
       def flamegraph_history(env, headers, matches, query)
         @flamegraphs_template ||= ERB.new(::File.read(::File.join(resources_root, 'flamegraphs.html')))
-        css_url = config.assets_url&.call('rack-mini-profiler.css', MiniProfiler::ASSET_VERSION, env)
+        css_url = safe_asset_url(config.assets_url&.call('rack-mini-profiler.css', MiniProfiler::ASSET_VERSION, env))
         @flamegraphs_template.result_with_hash(
           rows: matches.max_by(100) { |row| row[:started_at] }, total: matches.size, query: query,
           nonce: get_csp_nonce(env, headers), parameter: config.profile_parameter,
@@ -135,9 +147,15 @@ module Rack
       end
 
       def flamegraph(graph, path, env)
+        base_path = public_base_path(env)
+        unless base_path
+          return [400, { Rack::CONTENT_TYPE => 'text/plain; charset=utf-8' }, ['Invalid mount path']]
+        end
+
         headers = { 'content-type' => 'text/html' }
-        iframe_src = "#{public_base_path(env)}speedscope/index.html"
+        iframe_src = "#{base_path}speedscope/index.html"
         csp_nonce = get_csp_nonce(env, headers)
+        title = "Flamegraph for #{CGI.escape(path.to_s)}"
 
         html = <<~HTML
           <!DOCTYPE html>
@@ -150,7 +168,7 @@ module Rack
               </style>
             </head>
             <body>
-              <script type="text/javascript" nonce="#{csp_nonce}">
+              <script type="text/javascript" nonce="#{CGI.escapeHTML(csp_nonce.to_s)}">
                 var graph = #{html_safe_json(JSON.generate(graph))};
                 var json = JSON.stringify(graph);
                 var blob = new Blob([json], { type: 'text/plain' });
@@ -158,7 +176,7 @@ module Rack
                 var iframe = document.createElement('IFRAME');
                 iframe.setAttribute('id', 'speedscope-iframe');
                 document.body.appendChild(iframe);
-                var iframeUrl = '#{iframe_src}#profileURL=' + objUrl + '&title=' + 'Flamegraph for #{CGI.escape(path)}';
+                var iframeUrl = #{html_safe_json(JSON.generate("#{iframe_src}#profileURL="))} + objUrl + '&title=' + #{html_safe_json(JSON.generate(title))};
                 iframe.setAttribute('src', iframeUrl);
               </script>
             </body>
@@ -223,26 +241,93 @@ module Rack
         [200, headers, [html]]
       end
 
-      def url_for_snapshots_group(group_name)
+      def url_for_snapshots_group(group_name, env = nil)
+        base = env ? public_base_path(env) : normalized_base_url_path
+        return nil unless base
+
         qs = Rack::Utils.build_query({ group_name: group_name })
-        "/#{@config.base_url_path.gsub('/', '')}/snapshots?#{qs}"
+        "#{base}snapshots?#{qs}"
       end
 
-      def url_for_snapshot(id, group_name)
+      def url_for_snapshot(id, group_name, env = nil)
+        base = env ? public_base_path(env) : normalized_base_url_path
+        return nil unless base
+
         qs = Rack::Utils.build_query({ id: id, group: group_name })
-        "/#{@config.base_url_path.gsub('/', '')}/results?#{qs}"
+        "#{base}results?#{qs}"
+      end
+
+      def safe_root_relative_path?(path)
+        String === path &&
+          path.ascii_only? &&
+          path.match?(SAFE_ROOT_RELATIVE_PATH) &&
+          !path.match?(%r{(?:\A|/)(?:\.|%2e){2}(?:/|\z)}i)
+      end
+
+      def safe_script_name(env)
+        raw = env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME']
+        return '' if raw.nil? || raw == '' || raw == '/'
+        return nil unless String === raw
+
+        mount = raw.sub(%r{/+\z}, '')
+        mount if safe_root_relative_path?(mount)
       end
 
       def public_base_path(env)
-        "#{env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME']}#{@config.base_url_path}"
+        mount = safe_script_name(env)
+        return nil unless mount
+
+        base = normalized_base_url_path
+        return nil unless base
+
+        path = "#{mount}#{base}"
+        path if safe_root_relative_path?(path)
       end
 
       private
+
+      def normalized_base_url_path
+        base = @config.base_url_path
+        return nil unless String === base && !base.empty?
+
+        base = base.end_with?('/') ? base : "#{base}/"
+        base if safe_root_relative_path?(base)
+      end
+
+      def safe_asset_url(url, origin = nil)
+        return nil unless String === url && !url.empty?
+        return nil if url.match?(/[\x00-\x20\x7f\\]/)
+
+        uri = URI.parse(url)
+        if url.start_with?('/')
+          return nil if url.start_with?('//') || !uri.scheme.nil? || !uri.host.nil?
+          return qualify_root_relative_url(url, origin)
+        end
+
+        return url if (uri.is_a?(URI::HTTP) || uri.is_a?(URI::HTTPS)) && uri.host && !uri.host.empty?
+
+        nil
+      rescue URI::InvalidURIError
+        nil
+      end
 
       def qualify_root_relative_url(url, origin)
         return url unless origin && url.start_with?('/') && !url.start_with?('//')
 
         "#{origin}#{url}"
+      end
+
+      def configured_origin(env)
+        configured = @config.public_origin
+        case configured
+        when String
+          Config.normalize_origin(configured)
+        when Array
+          candidate = request_origin(env)
+          candidate if candidate && configured.any? { |allowed| Config.normalize_origin(allowed) == candidate }
+        else
+          Config.normalize_origin(configured.call(env)) if configured.respond_to?(:call)
+        end
       end
 
       def request_origin(env)
@@ -251,8 +336,7 @@ module Rack
         unless request.trusted_proxy?(env['REMOTE_ADDR'].to_s)
           request = Rack::Request.new(env.slice('rack.url_scheme', 'HTTPS', 'HTTP_HOST', 'SERVER_NAME', 'SERVER_PORT'))
         end
-        origin = request.base_url
-        origin if origin.match?(%r{\Ahttps?://(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::\d+)?\z}i)
+        Config.normalize_origin(request.base_url)
       end
     end
   end

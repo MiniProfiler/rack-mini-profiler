@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { safePath } from './options.js';
 import { CopyButton } from './queries.jsx';
 
 const reports = [
@@ -17,8 +18,11 @@ const advancedReports = [
 function reportUrl(page, settings) {
   const path = page.request_path;
   if (page.request_method !== 'GET' || !path?.startsWith('/') || /[\\\r\n\t]|^\/\//.test(path)) return;
+  if (typeof settings.scriptName !== 'string') return;
+  const mount = safePath(settings.scriptName || '/');
+  if (!mount) return;
   const request = page.name?.startsWith(`${path}?`) ? page.name : path;
-  const url = new URL(settings.scriptName.replace(/\/+$/, '') + request, location.origin);
+  const url = new URL(mount.replace(/\/+$/, '') + request);
   if (url.origin !== location.origin) return;
   url.searchParams.delete(settings.parameter);
   return url;

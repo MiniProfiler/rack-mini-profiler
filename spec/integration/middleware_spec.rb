@@ -61,6 +61,13 @@ describe Rack::MiniProfiler do
       expect(last_response.body).to include("flamegraph_embed")
       expect(last_response.body).to include("trace-exceptions")
       expect(last_response.body).to include("analyze-memory")
+      expect(last_response.body).to include("href='?pp=env'")
+    end
+
+    it 'keeps help command links query-only even for network-path PATH_INFO' do
+      get '/', { pp: 'help' }, { 'PATH_INFO' => '//evil.example/' }
+      expect(last_response.body).to include("href='?pp=env'")
+      expect(last_response.body).not_to include('//evil.example')
     end
   end
 

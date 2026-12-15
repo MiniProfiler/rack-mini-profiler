@@ -7,9 +7,67 @@ import { Snapshots } from './snapshots.jsx';
 import { formatParameters, getSqlTimings, getSqlTimingsCount, renderExecuteType } from './sql.js';
 import './includes.scss';
 
-const previous = window.MiniProfiler;
+const previous = window.MiniProfiler && !(window.MiniProfiler instanceof Element) &&
+  typeof window.MiniProfiler.cleanUp === 'function' ? window.MiniProfiler : null;
 const profiler = createRef();
+const executableScriptTypes = /^(?:(?:text|application)\/(?:java|ecma)script|module)$/i;
 let controller, container, stylesheet, requests, options, prefetched, activeVisit;
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+function validPageData(data) {
+  return isPlainObject(data) && isPlainObject(data.root);
+}
+
+function validSnapshotsData(data) {
+  return isPlainObject(data) && (data.page === 'overview' || typeof data.group_name === 'string');
+}
+
+function legacyProfilerData() {
+  return validPageData(window.profiler) ? window.profiler : null;
+}
+
+function isProfilerScript(element) {
+  if (!(element instanceof HTMLScriptElement)) return false;
+  const type = element.type?.trim();
+  return !type || executableScriptTypes.test(type);
+}
+
+const executingScript = isProfilerScript(document.currentScript) &&
+  (document.currentScript.id === 'mini-profiler' || 'path' in document.currentScript.dataset)
+  ? document.currentScript : null;
+
+function findScript() {
+  if (executingScript?.isConnected) return executingScript;
+  const scripts = [...document.querySelectorAll('script#mini-profiler')].filter(isProfilerScript);
+  const external = scripts.filter(script => script.hasAttribute('src'));
+  return (external.length ? external : scripts).at(-1) || null;
+}
+
+function findSnapshotsData() {
+  if (!document.body?.classList.contains('mp-snapshots')) return null;
+  return document.getElementById('snapshots-data');
+}
+
+function findProfilerData() {
+  const data = document.getElementById('profiler-data');
+  return data instanceof HTMLScriptElement && data.type === 'application/json' ? data : null;
+}
+
+function readProfilerPage() {
+  const data = findProfilerData();
+  if (data) {
+    try {
+      const parsed = JSON.parse(data.textContent);
+      return validPageData(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  return legacyProfilerData();
+}
 
 function pageTransition({ cancelPending = false } = {}) {
   requests?.transition(cancelPending);
@@ -31,7 +89,12 @@ function cleanUp() {
 }
 
 function attachContainer() {
-  const parent = document.querySelector(options.htmlContainer) || document.body;
+  let parent = document.body;
+  try {
+    parent = document.querySelector(options.htmlContainer) || document.body;
+  } catch {
+    // Ignore invalid htmlContainer selectors and fall back to document.body.
+  }
   if (container && container.parentElement !== parent) parent.appendChild(container);
   if (stylesheet && !stylesheet.isConnected) document.head.appendChild(stylesheet);
 }
@@ -96,22 +159,27 @@ function watchNavigation(signal) {
 }
 
 function mount(signal) {
-  const snapshots = document.getElementById('snapshots-data');
+  const snapshots = findSnapshotsData();
   if (snapshots) {
+    let parsed;
+    try {
+      parsed = JSON.parse(snapshots.textContent);
+    } catch {
+      return;
+    }
+    if (!validSnapshotsData(parsed)) return;
     container = document.createElement('div');
     snapshots.after(container);
-    render(<Snapshots data={JSON.parse(snapshots.textContent)} hiddenCustomFields={options.hiddenCustomFields} />, container);
+    render(<Snapshots data={parsed} hiddenCustomFields={options.hiddenCustomFields} />, container);
     return;
   }
 
-  const data = document.getElementById('profiler-data');
+  const page = readProfilerPage();
   container = document.querySelector('.profiler-result-full');
-  if (container && (data || window.profiler)) {
+  if (container && page) {
     const params = new URLSearchParams(location.search);
     if (params.get('trivial') === '1') options.showTrivial = true;
     options.snapshotGroup = params.get('group');
-    // Also accept pages rendered by the previous share template.
-    const page = data ? JSON.parse(data.textContent) : window.profiler;
     render(<FullResult page={page} options={options} />, container);
     return;
   }
@@ -136,10 +204,12 @@ function mount(signal) {
 }
 
 function init() {
-  const script = document.getElementById('mini-profiler');
+  const script = findScript();
   if (!script || controller) return;
+  const parsed = readOptions(script);
+  if (!parsed.path) return;
   api.script = script;
-  api.options = options = readOptions(script);
+  api.options = options = parsed;
   controller = new AbortController();
   const { signal } = controller;
   if (options.authorized && options.cssUrl) {
@@ -150,8 +220,12 @@ function init() {
     document.head.appendChild(stylesheet);
   }
 
-  if (!document.getElementById('profiler-data') && !document.getElementById('snapshots-data') &&
-      !(window.profiler && document.querySelector('.profiler-result-full'))) {
+  const profilerData = findProfilerData();
+  const isFullResult = Boolean(
+    (document.querySelector('.profiler-result-full') && readProfilerPage()) ||
+    (document.readyState === 'loading' && profilerData && document.head?.contains(profilerData))
+  );
+  if (!isFullResult && !findSnapshotsData()) {
     requests = createRequests(options, api.fetchedIds, signal, (page, id) => {
       if (prefetched?.ids.includes(id)) prefetched.results.push({ page, id });
       profiler.current?.add(page, id);
@@ -186,9 +260,9 @@ const api = {
   fetchedIds: previous?.fetchedIds || [],
   get fetchingIds() { return requests?.fetchingIds || []; },
   fetchResultsExposed: ids => requests?.fetchResults(ids),
-  showTotalSqlCount: () => options.showTotalSqlCount,
-  shareUrl: id => `${options.path}results?id=${encodeURIComponent(id)}`,
-  flamegraphUrl: id => `${options.path}flamegraph?id=${encodeURIComponent(id)}`,
+  showTotalSqlCount: () => Boolean(options?.showTotalSqlCount),
+  shareUrl: id => options?.path ? `${options.path}results?id=${encodeURIComponent(id)}` : '',
+  flamegraphUrl: id => options?.path ? `${options.path}flamegraph?id=${encodeURIComponent(id)}` : '',
   getClientTimingByName: (timings, name) => timings.timings.find(t => (t.Name ?? t.name) === name)
     || { Name: name, Duration: '', Start: '' },
   renderIndent: depth => '&nbsp;'.repeat(depth),
@@ -197,7 +271,7 @@ const api = {
 };
 
 // Re-evaluating a permanent script must not throw away the current badge.
-if (!previous?.script || previous.script !== document.getElementById('mini-profiler')) {
+if (!(previous?.script instanceof HTMLScriptElement && previous.script.isConnected)) {
   previous?.cleanUp?.();
   window.MiniProfiler = api;
   init();

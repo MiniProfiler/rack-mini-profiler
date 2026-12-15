@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Flamegraph history - Rack::MiniProfiler</title>
-    <link rel="stylesheet" nonce="<%= ERB::Util.html_escape(nonce) %>" href="<%= ERB::Util.html_escape(css_url) %>">
+    <link rel="stylesheet" nonce="<%= CGI.escapeHTML(nonce.to_s) %>" href="<%= CGI.escapeHTML(css_url.to_s) %>">
   </head>
   <body class="mp-flamegraphs">
     <main>

@@ -508,17 +508,28 @@ module Rack
 
         response = Rack::Response.new([], status, headers)
         fragments = String === body ? [body] : body
-        script = nil
+        chunks = []
         absolute_urls = false
+        tail = ''.b
         fragments.each do |fragment|
-          # A <base> can redirect even root-relative URLs. Err on the side of
-          # absolute URLs when a fragment ends partway through the tag name.
-          absolute_urls ||= fragment.match?(/<base|<(?:b|ba|bas)?\z/i)
-          response.write(inject(fragment) do
-            script ||= get_profile_script(env, headers, absolute_urls: absolute_urls)
-          end)
+          chunks << fragment
+          # A <base> can redirect even root-relative URLs. Track a 5-byte ASCII
+          # tail so tags split across tiny fragments are detected safely.
+          unless absolute_urls
+            bytes = fragment.b
+            absolute_urls = bytes.match?(/<base[\s\/>]/i) ||
+              (!tail.empty? && (tail + bytes.byteslice(0, 5)).match?(/<base[\s\/>]/i))
+            window = bytes.bytesize >= 5 ? bytes : tail + bytes
+            tail = window.byteslice([window.bytesize - 5, 0].max, 5)
+          end
         end
         body.close if body.respond_to? :close
+
+        target_index = chunks.rindex { |chunk| chunk.rindex(/<\/body>/i) || chunk.rindex(/<\/html>/i) }
+        script = get_profile_script(env, headers, absolute_urls: absolute_urls) if target_index
+        chunks.each_with_index do |fragment, index|
+          response.write(index == target_index ? inject(fragment, script) : fragment)
+        end
         response.finish
       else
         nil

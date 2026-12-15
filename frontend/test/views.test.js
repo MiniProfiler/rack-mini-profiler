@@ -295,7 +295,7 @@ test('flamegraph history requires explicit storage support, independently of sna
     const { document } = await loadProfiler(t, { page: makePage({ has_flamegraph: true }), settings });
     const history = document.querySelector('.profiler-flamegraphs-page-link');
     assert.equal(!!history, supported === 'true');
-    if (history) assert.equal(history.getAttribute('href'), '/app/profiles/flamegraphs');
+    if (history) assert.equal(history.getAttribute('href'), 'https://example.test/app/profiles/flamegraphs');
     assert.ok(document.querySelector('.profiler-show-flamegraph'));
   }
 });
@@ -307,7 +307,7 @@ test('snapshot groups link to their server-provided URLs and display names liter
   ] };
   const { document } = await loadProfiler(t, { snapshots });
   assert.equal(document.querySelector('img'), null);
-  assert.equal(document.querySelector('.request-group a').getAttribute('href'), url);
+  assert.equal(document.querySelector('.request-group a').getAttribute('href'), `https://example.test${url}`);
   assert.deepEqual(texts(document, '.snapshots-table td'), [markup, '125.4', '12.1', '3']);
 });
 
@@ -347,4 +347,38 @@ test('empty snapshots render group names, including entity-looking text, literal
     assert.equal(document.querySelector('img, table'), null);
     assert.equal(document.querySelector('h2').textContent, expected);
   }
+});
+
+test('snapshots reject non-local and javascript URLs in group and row links', async t => {
+  const overview = {
+    page: 'overview',
+    list: [
+      { name: 'bad-js', url: 'javascript:alert(1)', worst_score: 10, best_score: 5, snapshots_count: 1 },
+      { name: 'bad-origin', url: 'https://evil.test/snapshots', worst_score: 10, best_score: 5, snapshots_count: 1 },
+      { name: 'good', url: '/mini-profiler-resources/snapshots?group_name=ok', worst_score: 10, best_score: 5, snapshots_count: 1 },
+    ],
+  };
+  const { document: overviewDoc } = await loadProfiler(t, { snapshots: overview });
+  const groupCells = [...overviewDoc.querySelectorAll('.request-group')];
+  assert.equal(groupCells[0].querySelector('a'), null);
+  assert.equal(groupCells[0].textContent, 'bad-js');
+  assert.equal(groupCells[1].querySelector('a'), null);
+  assert.equal(groupCells[1].textContent, 'bad-origin');
+  assert.equal(groupCells[2].querySelector('a').getAttribute('href'), 'https://example.test/mini-profiler-resources/snapshots?group_name=ok');
+
+  const group = {
+    group_name: 'ok',
+    list: [
+      { id: 'bad', url: 'javascript:alert(1)', duration: 5, sql_count: 1 },
+      { id: 'encoded-traversal', url: '/a/%2e%2e//evil.test/x', duration: 5, sql_count: 1 },
+      { id: 'good', url: '/mini-profiler-resources/results?id=good', duration: 5, sql_count: 1 },
+    ],
+  };
+  const { document: groupDoc } = await loadProfiler(t, { snapshots: group });
+  const rows = [...groupDoc.querySelectorAll('tbody tr')];
+  assert.equal(rows[0].cells[0].querySelector('a'), null);
+  assert.equal(rows[0].cells[0].textContent, 'bad');
+  assert.equal(rows[1].cells[0].querySelector('a'), null);
+  assert.equal(rows[1].cells[0].textContent, 'encoded-traversal');
+  assert.equal(rows[2].cells[0].querySelector('a').getAttribute('href'), 'https://example.test/mini-profiler-resources/results?id=good');
 });

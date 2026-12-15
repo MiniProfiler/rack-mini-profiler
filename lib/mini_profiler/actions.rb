@@ -27,7 +27,7 @@ module Rack
           backtrace: ClientSettings::BACKTRACE_LEVELS.key(client_settings.effective_backtrace_level) || :normal,
           advanced: !!advanced_debugging_enabled?,
           parameter: config.profile_parameter,
-          scriptName: env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME'].to_s
+          scriptName: safe_script_name(env)
         }
         data[:commands] = help_commands if request.get?
         headers[Rack::CONTENT_TYPE] = 'application/json'
@@ -66,7 +66,7 @@ module Rack
         if group_name = qp["group_name"]
           list = @storage.snapshots_group(group_name)
           list.each do |snapshot|
-            snapshot[:url] = url_for_snapshot(snapshot[:id], group_name)
+            snapshot[:url] = url_for_snapshot(snapshot[:id], group_name, env)
           end
           data = {
             group_name: group_name,
@@ -75,7 +75,7 @@ module Rack
         else
           list = @storage.snapshots_overview
           list.each do |group|
-            group[:url] = url_for_snapshots_group(group[:name])
+            group[:url] = url_for_snapshots_group(group[:name], env)
           end
           data = {
             page: "overview",
@@ -225,9 +225,11 @@ module Rack
       end
 
       def resource_path(env, endpoint, query)
-        mount = env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME'].to_s.sub(%r{/+\z}, '')
-        path = "#{mount}/#{config.base_url_path.delete_prefix('/')}#{endpoint}"
-        return unless path.ascii_only? && path.match?(%r{\A/(?!/)[A-Za-z0-9._~%@+/-]+\z})
+        base = public_base_path(env)
+        return unless base
+
+        path = "#{base}#{endpoint}"
+        return unless safe_root_relative_path?(path)
 
         "#{path}?#{URI.encode_www_form(query)}"
       end

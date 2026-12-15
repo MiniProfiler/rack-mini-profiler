@@ -1,4 +1,10 @@
 import { formatDuration, timestampToRelative } from './format.js';
+import { safeLocalUrl } from './options.js';
+
+function SnapshotLink({ url, children }) {
+  const href = safeLocalUrl(url);
+  return href ? <a href={href}>{children}</a> : children;
+}
 
 function SnapshotGroups({ data }) {
   const list = data.list || [];
@@ -24,7 +30,7 @@ function SnapshotGroups({ data }) {
       <tbody>
         {list.map(group => (
           <tr key={group.name}>
-            <td class="request-group"><a href={group.url}>{group.name}</a></td>
+            <td class="request-group"><SnapshotLink url={group.url}>{group.name}</SnapshotLink></td>
             <td>{formatDuration(group.worst_score)}</td>
             <td>{formatDuration(group.best_score)}</td>
             <td>{group.snapshots_count}</td>
@@ -58,7 +64,7 @@ export function Snapshots({ data, hiddenCustomFields }) {
         <tbody>
           {list.map(row => (
             <tr key={row.id}>
-              <td><a href={row.url}>{row.id}</a></td>
+              <td><SnapshotLink url={row.url}>{row.id}</SnapshotLink></td>
               <td>{formatDuration(row.duration)}</td>
               <td>{row.sql_count}</td>
               {fields.map(field => (

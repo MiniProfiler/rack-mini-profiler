@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'ipaddr'
+
 module Rack
   class MiniProfiler
     class Config
@@ -40,6 +42,7 @@ module Rack
           @enabled = true
           @agent_high_max_bytes = 32 * 1024 * 1024
           @on_profile_complete = nil
+          @public_origin = nil
           @max_sql_param_length = 0 # disable sql parameter collection by default
           @skip_sql_param_names = /password/ # skips parameters with the name password by default
           @enable_advanced_debugging_tools = false
@@ -82,7 +85,7 @@ module Rack
         :skip_sql_param_names, :suppress_encoding, :max_sql_param_length,
         :content_security_policy_nonce, :enable_hotwire_turbo_drive_support,
         :flamegraph_mode, :flamegraph_ignore_gc, :profile_parameter, :agent_high_max_bytes,
-        :on_profile_complete
+        :on_profile_complete, :public_origin
 
       # ui accessors
       attr_accessor :collapse_results, :max_traces_to_show, :position,
@@ -126,12 +129,66 @@ module Rack
         @agent_high_max_bytes = bytes
       end
 
+      ORIGIN_PATTERN = %r{\A(https?)://([a-z0-9._-]+|\[[a-f0-9:.]+\])(?::(\d+))?\z}i.freeze
+
+      def self.normalize_origin(value)
+        return nil unless String === value && value.ascii_only?
+
+        match = ORIGIN_PATTERN.match(value)
+        return nil unless match
+
+        scheme = match[1].downcase
+        host = match[2].downcase
+        if host.start_with?('[')
+          begin
+            ip = IPAddr.new(host[1..-2])
+            return nil unless ip.ipv6?
+            host = "[#{ip}]"
+          rescue IPAddr::InvalidAddressError
+            return nil
+          end
+        elsif host.start_with?('.') || host.end_with?('.') || host.include?('..')
+          return nil
+        end
+
+        port = match[3]
+        if port
+          port_num = port.to_i
+          return nil unless port_num.between?(1, 65_535)
+          port = (scheme == 'http' && port_num == 80) || (scheme == 'https' && port_num == 443) ? nil : port_num
+        end
+        (port ? "#{scheme}://#{host}:#{port}" : "#{scheme}://#{host}").freeze
+      end
+
       undef :on_profile_complete=
       def on_profile_complete=(callback)
         unless callback.nil? || callback.respond_to?(:call)
           raise ArgumentError, 'on_profile_complete must be nil or callable'
         end
         @on_profile_complete = callback
+      end
+
+      undef :public_origin=
+      def public_origin=(origin)
+        case origin
+        when nil
+          @public_origin = nil
+        when String
+          normalized = self.class.normalize_origin(origin)
+          raise ArgumentError, "invalid public_origin #{origin.inspect}" unless normalized
+          @public_origin = normalized
+        when Array
+          raise ArgumentError, 'public_origin allowlist cannot be empty' if origin.empty?
+          normalized = origin.map do |entry|
+            self.class.normalize_origin(entry) || raise(ArgumentError, "invalid public_origin #{entry.inspect}")
+          end
+          @public_origin = normalized.uniq.freeze
+        else
+          unless origin.respond_to?(:call)
+            raise ArgumentError, 'public_origin must be nil, an origin string, an array of origins, or callable'
+          end
+          @public_origin = origin
+        end
       end
 
       def assets_url=(lmbda)

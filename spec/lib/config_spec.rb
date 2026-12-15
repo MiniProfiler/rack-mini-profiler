@@ -93,5 +93,71 @@ module Rack
         end
       end
     end
+
+    describe 'public_origin' do
+      before do
+        @config = MiniProfiler::Config.default
+      end
+
+      it 'defaults to nil' do
+        expect(@config.public_origin).to be_nil
+      end
+
+      it 'normalizes valid origin strings and allowlists' do
+        @config.public_origin = 'HTTPS://App.Example:443'
+        expect(@config.public_origin).to eq('https://app.example')
+
+        @config.public_origin = 'http://app.example:80'
+        expect(@config.public_origin).to eq('http://app.example')
+
+        @config.public_origin = 'https://app.example:08443'
+        expect(@config.public_origin).to eq('https://app.example:8443')
+
+        @config.public_origin = 'https://app.example:0443'
+        expect(@config.public_origin).to eq('https://app.example')
+
+        @config.public_origin = ['https://app.example:443', 'HTTPS://APP.EXAMPLE', 'http://[0:0:0:0:0:0:0:1]:3000']
+        expect(@config.public_origin).to eq(['https://app.example', 'http://[::1]:3000'])
+
+        cb = ->(_env) { 'https://app.example' }
+        @config.public_origin = cb
+        expect(@config.public_origin).to eq(cb)
+
+        @config.public_origin = nil
+        expect(@config.public_origin).to be_nil
+      end
+
+      it 'rejects invalid origin values' do
+        invalid = [
+          'javascript:alert(1)',
+          'https://app.example/path',
+          'https://app.example?x=1',
+          'https://app.example#frag',
+          'https://user@app.example',
+          '//app.example',
+          'https://app.example:0',
+          'https://app.example:70000',
+          'https://..',
+          'https://app..example',
+          'http://[::::]',
+          'http://[1234::5678::9]',
+          [],
+          ['https://app.example', 'https://bad.example/path'],
+          123
+        ]
+
+        invalid.each do |value|
+          expect { @config.public_origin = value }.to raise_error(ArgumentError), "expected #{value.inspect} to raise ArgumentError"
+        end
+      end
+
+      it 'validates public_origin via merge!' do
+        @config.merge!(public_origin: 'HTTPS://App.Example:8443')
+        expect(@config.public_origin).to eq('https://app.example:8443')
+
+        expect { @config.merge!(public_origin: 'https://bad.example/path') }.to raise_error(ArgumentError)
+        expect(@config.public_origin).to eq('https://app.example:8443')
+      end
+    end
   end
 end

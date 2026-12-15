@@ -232,7 +232,18 @@ describe Rack::MiniProfiler do
       get "/mini-profiler-resources/flamegraph?id=#{id}", nil, { 'SCRIPT_NAME' => '/my/base/url' }
       expect(last_response).to be_ok
       expect(last_response.body).to include("<title>Rack::MiniProfiler Flamegraph</title>")
-      expect(last_response.body).to include("iframeUrl = '/my/base/url/mini-profiler-resources/speedscope/")
+      expect(last_response.body).to include('iframeUrl = "/my/base/url/mini-profiler-resources/speedscope/')
+
+      # Should reject invalid SCRIPT_NAME and escape CSP nonce in flamegraph HTML
+      get "/mini-profiler-resources/flamegraph?id=#{id}", nil, { 'SCRIPT_NAME' => "/x' + alert(1) + '" }
+      expect(last_response.status).to eq(400)
+
+      Rack::MiniProfiler.config.content_security_policy_nonce = ->(_env, _headers) { 'n" onload="alert(1)' }
+      get "/mini-profiler-resources/flamegraph?id=#{id}"
+      expect(last_response).to be_ok
+      expect(last_response.body).to include('nonce="n&quot; onload=&quot;alert(1)"')
+      expect(last_response.body).not_to include('onload="alert(1)"')
+      Rack::MiniProfiler.config.content_security_policy_nonce = nil
 
       # Should not store/return flamegraph for regular requests
       get '/html'
@@ -440,6 +451,12 @@ describe Rack::MiniProfiler do
         'parameter' => 'profile', 'scriptName' => '/mounted',
         'commands' => a_hash_including('skip', 'async-flamegraph', 'trace-exceptions')
       )
+    end
+
+    it 'omits unsafe SCRIPT_NAME values from settings as nil rather than root mount' do
+      get path, {}, { 'SCRIPT_NAME' => '//evil.example' }
+      expect(last_response).to be_ok
+      expect(JSON.parse(last_response.body)['scriptName']).to be_nil
     end
 
     it 'distinguishes global disablement from a session preference' do
@@ -1256,6 +1273,31 @@ describe Rack::MiniProfiler do
       get "#{config.base_url_path}snapshots"
       expect(last_response.body).to include('"transporting":true')
       expect(last_response.body).not_to include('private-key')
+    end
+
+    it 'builds mount-aware links for nested base_url_path and SCRIPT_NAME' do
+      config = Rack::MiniProfiler.config
+      config.base_url_path = '/tools/mp/'
+      get '/tools/mp/snapshots', nil, { 'SCRIPT_NAME' => '/mounted' }
+      store = config.storage_instance
+      struct = Rack::MiniProfiler::TimerStruct::Page.new('PATH_INFO' => '/books', 'REQUEST_METHOD' => 'GET')
+      store.push_snapshot(struct, 'GET /books', config)
+
+      get '/tools/mp/snapshots', nil, { 'SCRIPT_NAME' => '/mounted' }
+      expect(last_response).to be_ok
+      overview = JSON.parse(last_response.body[%r{id="snapshots-data">(.*?)</div>}m, 1])
+      group_url = overview['list'].first['url']
+      expect(group_url).to start_with('/mounted/tools/mp/snapshots?group_name=')
+
+      get group_url.delete_prefix('/mounted'), nil, { 'SCRIPT_NAME' => '/mounted' }
+      expect(last_response).to be_ok
+      group = JSON.parse(last_response.body[%r{id="snapshots-data">(.*?)</div>}m, 1])
+      result_url = group['list'].first['url']
+      expect(result_url).to start_with('/mounted/tools/mp/results?')
+
+      get result_url.delete_prefix('/mounted'), nil, { 'SCRIPT_NAME' => '/mounted' }
+      expect(last_response).to be_ok
+      expect(last_response.body).to include('id="profiler-data"')
     end
 
     it 'without group_name param it sends groups list in response' do
