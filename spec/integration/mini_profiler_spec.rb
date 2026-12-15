@@ -742,6 +742,256 @@ describe Rack::MiniProfiler do
 
       expect(last_response.set_cookie_header).to be_nil
     end
+
+    describe 'per-request authorization for profiling actions' do
+      before do
+        Rack::MiniProfiler.config.enable_advanced_debugging_tools = true
+        get '/explicitly-allowed'
+      end
+
+      it 'requires per-request authorization for pp=profile-gc and skips analysis when unauthorized' do
+        unauthorized_profiler = Rack::MiniProfiler::GCProfiler.new
+        allow(Rack::MiniProfiler::GCProfiler).to receive(:new).and_return(
+          unauthorized_profiler,
+          Rack::MiniProfiler::GCProfiler.new
+        )
+        expect(unauthorized_profiler).not_to receive(:diff_object_stats)
+        expect(unauthorized_profiler).not_to receive(:analyze_strings)
+
+        get '/notallowed?pp=profile-gc'
+        expect(last_response.status).to eq(403)
+        expect(last_response.body).to eq('<html><h1>you are not allowed here</h1></html>')
+        expect(last_response.headers['X-MiniProfiler-Report']).to be_nil
+        expect(GC.enable).to be(false)
+
+        get '/explicitly-allowed?pp=profile-gc'
+        expect(last_response.status).to eq(200)
+        expect(last_response.headers['X-MiniProfiler-Report']).to eq('1')
+        expect(last_response[Rack::CONTENT_TYPE]).to include('text/plain')
+        expect(last_response.body).to include('ObjectSpace delta caused by request:', 'String stats:')
+      end
+
+      it 'requires per-request authorization for pp=profile-memory' do
+        stub_const('MemoryProfiler', Module.new do
+          def self.report(_options)
+            yield
+            self
+          end
+
+          def self.pretty_print(io, **_options)
+            io.puts 'private allocation data'
+          end
+        end)
+
+        allow(MemoryProfiler).to receive(:pretty_print).and_call_original
+        get '/path1/a?pp=profile-memory'
+        expect(last_response.status).to eq(200)
+        expect(last_response.body).to eq('<h1>path2</h1>')
+        expect(last_response.headers['X-MiniProfiler-Report']).to be_nil
+        expect(MemoryProfiler).not_to have_received(:pretty_print)
+
+        get '/explicitly-allowed?pp=profile-memory'
+        expect(last_response.status).to eq(200)
+        expect(last_response.headers['X-MiniProfiler-Report']).to eq('1')
+        expect(last_response.body).to include('private allocation data')
+      end
+
+      it 'does not call the app when tools are disabled, memory options are invalid, or memory capture is busy' do
+        stub_const('MemoryProfiler', Module.new do
+          def self.report(_options)
+            yield
+            self
+          end
+
+          def self.pretty_print(io, **_options)
+            io.puts 'private allocation data'
+          end
+        end)
+
+        calls = 0
+        middleware = Rack::MiniProfiler.new(lambda do |_env|
+          calls += 1
+          [200, { Rack::CONTENT_TYPE => 'text/html' }, ['app body']]
+        end)
+        cookie_header = { 'HTTP_COOKIE' => Array(last_response.set_cookie_header).first.split(';').first }
+
+        [:allow_authorized, :allow_all].each do |mode|
+          Rack::MiniProfiler.config.authorization_mode = mode
+          headers = mode == :allow_authorized ? cookie_header : {}
+
+          Rack::MiniProfiler.config.enable_advanced_debugging_tools = false
+          %w[profile-gc profile-memory].each do |action|
+            status, _, body = middleware.call(Rack::MockRequest.env_for("/a?pp=#{action}", headers))
+            expect(status).to eq(200)
+            expect(body.join).to eq(Rack::MiniProfiler.advanced_tools_message)
+          end
+
+          Rack::MiniProfiler.config.enable_advanced_debugging_tools = true
+          status, _, body = middleware.call(Rack::MockRequest.env_for('/a?pp=profile-memory&memory_profiler_top=bad', headers))
+          expect(status).to eq(400)
+          expect(body.join).to include('Invalid memory_profiler options')
+
+          Rack::MiniProfiler::MemoryReport::LOCK.synchronize do
+            status, _, body = middleware.call(Rack::MockRequest.env_for('/a?pp=profile-memory', headers))
+            expect(status).to eq(503)
+            expect(body.join).to include('Memory profiling is already in progress')
+          end
+        end
+
+        expect(calls).to eq(0)
+      end
+
+      it 'closes the response body exactly once across authorized and error paths in pp=profile-memory' do
+        counting_body = Struct.new(:chunks, :closes) do
+          def each(&block)
+            chunks.each(&block)
+          end
+
+          def close
+            self.closes += 1
+          end
+        end
+
+        last_body = nil
+        inner = lambda do |env|
+          Rack::MiniProfiler.authorize_request if env['authorize']
+          last_body = counting_body.new(['app body'], 0)
+          [200, { Rack::CONTENT_TYPE => 'text/html' }, last_body]
+        end
+        middleware = Rack::MiniProfiler.new(inner)
+        cookie_header = { 'HTTP_COOKIE' => Array(last_response.set_cookie_header).first.split(';').first }
+
+        # Missing memory_profiler gem: unauthorized left open, authorized closed once
+        _, _, body = middleware.call(Rack::MockRequest.env_for('/a?pp=profile-memory', cookie_header))
+        expect(body).to equal(last_body)
+        expect(last_body.closes).to eq(0)
+
+        status, _, body = middleware.call(Rack::MockRequest.env_for('/a?pp=profile-memory', cookie_header.merge('authorize' => true)))
+        expect(status).to eq(500)
+        expect(body.join).to include('Please install the memory_profiler gem')
+        expect(last_body.closes).to eq(1)
+
+        stub_const('MemoryProfiler', Module.new do
+          def self.report(_options)
+            yield
+            self
+          end
+
+          def self.pretty_print(io, **_options)
+            io.puts 'private allocation data'
+          end
+        end)
+
+        # Unauthorized capture: body left open for the Rack server
+        _, _, body = middleware.call(Rack::MockRequest.env_for('/a?pp=profile-memory', cookie_header))
+        expect(body).to equal(last_body)
+        expect(last_body.closes).to eq(0)
+
+        # Authorized normal capture: closed once
+        status, _, body = middleware.call(Rack::MockRequest.env_for('/a?pp=profile-memory', cookie_header.merge('authorize' => true)))
+        expect(status).to eq(200)
+        expect(last_body.closes).to eq(1)
+        expect(body.join).to include('private allocation data')
+
+        # Collection failure after app returns body: closed once
+        allow(MemoryProfiler).to receive(:report) { |*, &block| block.call; raise 'collection boom' }
+        expect {
+          middleware.call(Rack::MockRequest.env_for('/a?pp=profile-memory', cookie_header.merge('authorize' => true)))
+        }.to raise_error('collection boom')
+        expect(last_body.closes).to eq(1)
+
+        # Authorized body is closed before collection, so its cleanup isn't counted as retained
+        closes_at_collection = nil
+        allow(MemoryProfiler).to receive(:report) { |*, &block| block.call; closes_at_collection = last_body.closes; MemoryProfiler }
+        middleware.call(Rack::MockRequest.env_for('/a?pp=profile-memory', cookie_header.merge('authorize' => true)))
+        expect(closes_at_collection).to eq(1)
+
+        # Collection failure on an unauthorized request still returns the app's body
+        allow(MemoryProfiler).to receive(:report) { |*, &block| block.call; raise 'collection boom' }
+        _, _, body = middleware.call(Rack::MockRequest.env_for('/a?pp=profile-memory', cookie_header))
+        expect(body).to equal(last_body)
+        expect(last_body.closes).to eq(0)
+      end
+
+      it 'requires per-request authorization for the install memory_profiler message' do
+        get '/notallowed?pp=profile-memory'
+        expect(last_response.status).to eq(403)
+        expect(last_response.body).to eq('<html><h1>you are not allowed here</h1></html>')
+        expect(last_response.headers['X-MiniProfiler-Report']).to be_nil
+
+        get '/explicitly-allowed?pp=profile-memory'
+        expect(last_response.status).to eq(500)
+        expect(last_response.headers['X-MiniProfiler-Report']).to eq('1')
+        expect(last_response.body).to include('Please install the memory_profiler gem')
+      end
+
+      it 'requires per-request authorization for the install stackprof message' do
+        %w[flamegraph async-flamegraph].each do |action|
+          get "/notallowed?pp=#{action}"
+          expect(last_response.status).to eq(403)
+          expect(last_response.body).to eq('<html><h1>you are not allowed here</h1></html>')
+          expect(last_response.headers['X-MiniProfiler-Report']).to be_nil
+        end
+
+        get '/explicitly-allowed?pp=flamegraph'
+        expect(last_response.status).to eq(200)
+        expect(last_response.headers['X-MiniProfiler-Report']).to eq('1')
+        expect(last_response.body).to include('Please install the stackprof gem')
+      end
+
+      it 'requires per-request authorization for pp=flamegraph when StackProf is available' do
+        stub_const('StackProf', Module.new do
+          def self.run(**_options)
+            yield
+            { samples: 1, frames: {} }
+          end
+        end)
+
+        get '/path1/a?pp=flamegraph'
+        expect(last_response.status).to eq(200)
+        expect(last_response.body).to eq('<h1>path2</h1>')
+        expect(last_response.body).not_to include('Rack::MiniProfiler Flamegraph')
+        expect(last_response.headers['X-MiniProfiler-Report']).to be_nil
+
+        get '/path1/a?pp=async-flamegraph'
+        expect(last_response.status).to eq(200)
+        expect(last_response.body).to eq('<h1>path2</h1>')
+        expect(last_response.headers['X-MiniProfiler-Flamegraph-Path']).to be_nil
+        expect(last_response.headers['X-MiniProfiler-Ids']).to be_nil
+
+        get '/explicitly-allowed?pp=flamegraph'
+        expect(last_response.status).to eq(200)
+        expect(last_response.body).to include('<title>Rack::MiniProfiler Flamegraph</title>', 'var graph =')
+      end
+
+      it 'requires per-request authorization for pp=trace-exceptions' do
+        get '/path1/a?pp=trace-exceptions'
+        expect(last_response.status).to eq(200)
+        expect(last_response.body).to eq('<h1>path2</h1>')
+        expect(last_response.headers['X-MiniProfiler-Report']).to be_nil
+
+        get '/explicitly-allowed?pp=trace-exceptions'
+        expect(last_response.status).to eq(200)
+        expect(last_response.headers['X-MiniProfiler-Report']).to eq('1')
+        expect(last_response.body).to include('Exceptions raised during request')
+      end
+
+      it 'does not re-enable a globally disabled profiler via pp=enable' do
+        Rack::MiniProfiler.config.enabled = false
+
+        get '/html?pp=enable'
+        expect(Rack::MiniProfiler.config.enabled).to be(false)
+        expect(last_response.status).to eq(200)
+        expect(last_response.body).to eq("<html><BODY><h1>Hi</h1></BODY>\n \t</html>")
+        expect(last_response.headers['X-MiniProfiler-Ids']).to be_nil
+
+        get '/explicitly-allowed-html?pp=enable'
+        expect(Rack::MiniProfiler.config.enabled).to be(false)
+        expect(last_response.status).to eq(200)
+        expect(last_response.body).not_to include('/mini-profiler-resources/includes.js')
+        expect(last_response.headers['X-MiniProfiler-Ids']).to be_nil
+      end
+    end
   end
 
   describe 'gc profiler' do
@@ -774,11 +1024,12 @@ describe Rack::MiniProfiler do
       expect(last_response.headers.has_key?('X-MiniProfiler-Ids')).to be(false)
     end
 
-    it 'functionality can be re-enabled' do
+    it 'cannot be re-enabled via pp=enable' do
       get '/html?pp=enable'
-      expect(last_response.headers.has_key?('X-MiniProfiler-Ids')).to be(true)
+      expect(Rack::MiniProfiler.config.enabled).to be(false)
+      expect(last_response.headers.has_key?('X-MiniProfiler-Ids')).to be(false)
       get '/html'
-      expect(last_response.headers.has_key?('X-MiniProfiler-Ids')).to be(true)
+      expect(last_response.headers.has_key?('X-MiniProfiler-Ids')).to be(false)
     end
   end
 

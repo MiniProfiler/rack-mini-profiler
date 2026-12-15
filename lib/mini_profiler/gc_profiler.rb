@@ -91,7 +91,7 @@ class Rack::MiniProfiler::GCProfiler
     [objects, memory_allocated]
   end
 
-  def profile_gc(app, env)
+  def profile_gc(app, env, discard: nil)
 
     # for memsize_of
     require 'objspace'
@@ -101,7 +101,10 @@ class Rack::MiniProfiler::GCProfiler
     stat          = GC.stat
     prev_gc_state = GC.disable
     stat_before   = object_space_stats
-    b             = app.call(env)[2]
+    response      = app.call(env)
+    return response if discard&.call
+
+    b = response[2]
     b.close if b.respond_to? :close
     stat_after = object_space_stats
     # so we don't blow out on memory

@@ -349,7 +349,11 @@ module Rack
       def serve_profile_gc(env, client_settings)
         return tool_disabled_message(client_settings) if !advanced_debugging_enabled?
 
-        status, headers, body = Rack::MiniProfiler::GCProfiler.new.profile_gc(@app, env)
+        discarded = false
+        response = Rack::MiniProfiler::GCProfiler.new.profile_gc(@app, env, discard: -> { discarded = discard_profile? })
+        return client_settings.handle_cookie(response) if discarded
+
+        status, headers, body = response
         client_settings.handle_cookie([status, headers.merge(REPORT_HEADERS), body])
       end
 
@@ -388,9 +392,10 @@ module Rack
 
         unless MemoryReport.available?
           message = "Please install the memory_profiler gem and require it: add gem 'memory_profiler' to your Gemfile"
-          _status, headers, body = @app.call(env)
-          body.close if body.respond_to? :close
+          status, headers, body = @app.call(env)
+          return client_settings.handle_cookie([status, headers, body]) if discard_profile?
 
+          body.close if body.respond_to? :close
           return client_settings.handle_cookie(
             text_result(message, status: 500, headers: headers)
           )
@@ -401,10 +406,26 @@ module Rack
           return client_settings.handle_cookie(text_result('Invalid memory_profiler options.', status: 400))
         end
 
-        report = MemoryReport.capture(options) do
-          _, _, body = @app.call(env)
-          body.close if body.respond_to? :close
+        unauthorized_response = nil
+        begin
+          report = MemoryReport.capture(options) do
+            status, headers, body = @app.call(env)
+
+            # The app decides authorization while handling the request.
+            if discard_profile?
+              unauthorized_response = [status, headers, body]
+            else
+              # Close inside the capture so request cleanup isn't reported as retained.
+              body.close if body.respond_to?(:close)
+            end
+          end
+        rescue StandardError
+          # Report collection failed; an unauthorized request still gets its response.
+          raise unless unauthorized_response
         end
+
+        return client_settings.handle_cookie(unauthorized_response) if unauthorized_response
+
         unless report
           return client_settings.handle_cookie(text_result('Memory profiling is already in progress in this process.', status: 503))
         end

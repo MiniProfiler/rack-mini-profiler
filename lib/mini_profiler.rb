@@ -260,7 +260,6 @@ module Rack
 
       if matches_action?('enable', actions)
         skip_it = false
-        config.enabled = true
       end
 
       if skip_it || !config.enabled
@@ -378,6 +377,8 @@ module Rack
           else
             message = "Please install the stackprof gem and require it: add gem 'stackprof' to your Gemfile"
             status, headers, body = @app.call(env)
+            return client_settings.handle_cookie([status, headers, body]) if discard_profile?
+
             body.close if body.respond_to? :close
 
             return client_settings.handle_cookie(
@@ -692,7 +693,7 @@ module Rack
     private
 
     def discard_profile?
-      current.discard || (config.authorization_mode == :allow_authorized && !MiniProfiler.request_authorized?)
+      current&.discard || (config.authorization_mode == :allow_authorized && !MiniProfiler.request_authorized?)
     end
 
     def profile_memory_async(env, client_settings, start)
