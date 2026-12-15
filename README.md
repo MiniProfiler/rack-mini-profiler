@@ -29,7 +29,9 @@ If you feel like taking on any of this start an issue and update us on your prog
 
 ## Installation
 
-Install/add to Gemfile in Ruby 3.2+
+Install/add to Gemfile in Ruby 3.3+
+
+rack-mini-profiler only supports Ruby versions that have not reached [end of life](https://www.ruby-lang.org/en/downloads/branches/). When a Ruby version reaches end of life, support for it is dropped in the next release.
 
 ```ruby
 gem 'rack-mini-profiler'

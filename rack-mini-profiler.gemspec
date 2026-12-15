@@ -19,7 +19,7 @@ Gem::Specification.new do |s|
   )
   s.extra_rdoc_files = %w[README.md CHANGELOG.md]
   s.add_runtime_dependency "rack", ">= 2.1.0"
-  s.required_ruby_version = ">= 3.2.0"
+  s.required_ruby_version = ">= 3.3.0"
 
   s.metadata = {
     "source_code_uri" => Rack::MiniProfiler::SOURCE_CODE_URI,

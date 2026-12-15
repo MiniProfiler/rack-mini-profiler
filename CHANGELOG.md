@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [BREAKING CHANGE] Require Ruby 3.3 or later. rack-mini-profiler now only supports Ruby versions that have not reached end of life.
 - [FIX] Keep the profiling cookie when serving profiler assets in `:allow_authorized` mode; slow asset responses no longer delete it.
 - [BREAKING CHANGE] The snapshots transporter requires an `https://` destination (plain `http://` is allowed for `localhost`/loopback hosts or with `config.snapshots_transport_allow_http = true`) and stays disabled with a warning otherwise. Network errors count as failed requests and back off instead of ending the transporter thread.
 - [CHANGED] `skip_sql_param_names` now defaults to Rails' `filter_parameters` list, matched case-insensitively (`/passw|email|secret|token|_key|crypt|salt|certificate|otp|ssn|cvv|cvc/i`), instead of `/password/`. Positional binds, SQL literals and query strings are still not filtered.
