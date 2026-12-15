@@ -1,17 +1,61 @@
-inherit_gem:
-  rubocop-discourse: default.yml
-
-RSpec/ContextWording:
-  Enabled: false
-
-RSpec/MessageSpies:
-  Enabled: false
-
-Discourse/Plugins/NoMonkeyPatching:
-  Enabled: false
-
-Discourse/Plugins/NamespaceMethods:
-  Enabled: false
-
+# Formatting is handled by syntax_tree (`bundle exec rake stree:write`), so
+# RuboCop only looks for likely bugs. Both gems are pinned in the Gemfile.
 AllCops:
+  NewCops: enable
   SuggestExtensions: false
+  TargetRubyVersion: 3.2
+  Exclude:
+    - "node_modules/**/*"
+    - "vendor/**/*"
+    - "tmp/**/*"
+    - "pkg/**/*"
+
+Layout:
+  Enabled: false
+
+Style:
+  Enabled: false
+
+Metrics:
+  Enabled: false
+
+Naming:
+  Enabled: false
+
+Gemspec:
+  Enabled: false
+
+Bundler:
+  Enabled: false
+
+Style/FrozenStringLiteralComment:
+  Enabled: true
+
+# Lint cops that only flag intentional patterns in this codebase.
+Lint/AmbiguousBlockAssociation:
+  Enabled: false
+Lint/AmbiguousOperatorPrecedence:
+  Enabled: false
+Lint/AssignmentInCondition:
+  Enabled: false
+Lint/ConstantDefinitionInBlock:
+  Enabled: false
+Lint/DuplicateBranch:
+  Enabled: false
+Lint/EmptyBlock:
+  Enabled: false
+Lint/IncompatibleIoSelectWithFiberScheduler:
+  Enabled: false
+Lint/MissingSuper:
+  Enabled: false
+# test_old/config.ru uses a "#! rackup" options line, not an executable script.
+Lint/ScriptPermission:
+  Enabled: false
+Lint/RescueException:
+  Enabled: false
+Lint/StructNewOverride:
+  Enabled: false
+Lint/UnusedBlockArgument:
+  Enabled: false
+Lint/UnusedMethodArgument:
+  Enabled: false

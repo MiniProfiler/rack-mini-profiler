@@ -1,11 +1,10 @@
 # frozen_string_literal: true
 
-require 'json'
+require "json"
 
 module Rack
   class MiniProfiler
     class AbstractStore
-
       # maximum age of allowed tokens before cycling in seconds
       MAX_TOKEN_AGE = 1800
 
@@ -87,7 +86,7 @@ module Rack
             duration: snapshot.duration_ms,
             sql_count: snapshot[:sql_count],
             timestamp: snapshot[:started_at],
-            custom_fields: snapshot[:custom_fields]
+            custom_fields: snapshot[:custom_fields],
           }
         end
         data.sort_by! { |s| s[:duration] }
@@ -108,7 +107,8 @@ module Rack
       end
 
       def valid_cycle_at?(cycle_at, now, timeout)
-        (Float === cycle_at || Integer === cycle_at) && cycle_at > now && cycle_at <= now + timeout * 2
+        (Float === cycle_at || Integer === cycle_at) && cycle_at > now &&
+          cycle_at <= now + timeout * 2
       end
 
       # A failed secondary index must not invalidate a saved graph's direct link.
@@ -124,8 +124,13 @@ module Rack
         return unless raw
         raw = raw.dup.force_encoding(Encoding::UTF_8) unless raw.encoding == Encoding::UTF_8
         row = ::JSON.parse(raw, symbolize_names: true) if raw.valid_encoding?
-        return unless Hash === row && String === row[:id] && String === row[:method] && String === row[:path]
-        return unless Integer === row[:started_at] && Numeric === row[:duration] && row[:duration].finite?
+        unless Hash === row && String === row[:id] && String === row[:method] &&
+                 String === row[:path]
+          return
+        end
+        unless Integer === row[:started_at] && Numeric === row[:duration] && row[:duration].finite?
+          return
+        end
 
         row
       rescue ::JSON::ParserError, EncodingError

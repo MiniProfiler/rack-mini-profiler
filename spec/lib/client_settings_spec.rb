@@ -1,61 +1,61 @@
 # frozen_string_literal: true
 
-require 'rack'
+require "rack"
 
 describe Rack::MiniProfiler::ClientSettings do
-
   describe "with settings" do
     before do
       @store = Rack::MiniProfiler::MemoryStore.new
       settings = URI.encode_www_form_component("dp=t,bt=1")
-      @settings = Rack::MiniProfiler::ClientSettings.new(
-        { "HTTP_COOKIE" => "__profilin=#{settings};" },
-        @store,
-        Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      )
+      @settings =
+        Rack::MiniProfiler::ClientSettings.new(
+          { "HTTP_COOKIE" => "__profilin=#{settings};" },
+          @store,
+          Process.clock_gettime(Process::CLOCK_MONOTONIC),
+        )
     end
 
-    it 'has the cookies' do
+    it "has the cookies" do
       expect(@settings.has_valid_cookie?).to be(true)
     end
 
-    it 'has profiling disabled' do
+    it "has profiling disabled" do
       expect(@settings.disable_profiling?).to be(true)
     end
 
-    it 'has backtrace set to full' do
+    it "has backtrace set to full" do
       expect(@settings.backtrace_full?).to be(true)
     end
 
-    it 'does not write cookie changes if no change' do
+    it "does not write cookie changes if no change" do
       hash = {}
       @settings.write!(hash)
       expect(hash).to eq({})
     end
 
-    it 'correctlies write cookie changes if changed' do
+    it "correctlies write cookie changes if changed" do
       @settings.disable_profiling = false
       hash = {}
       @settings.write!(hash)
       expect(hash).not_to eq({})
     end
 
-    it 'sets cookie path to / by default' do
+    it "sets cookie path to / by default" do
       @settings.disable_profiling = false
       hash = {}
       @settings.write!(hash)
       expect(hash[Rack::SET_COOKIE]).to include("path=/;")
     end
 
-    it 'correctlies set cookie with correct path' do
-      Rack::MiniProfiler.config.cookie_path = '/test'
+    it "correctlies set cookie with correct path" do
+      Rack::MiniProfiler.config.cookie_path = "/test"
       @settings.disable_profiling = false
       hash = {}
       @settings.write!(hash)
       expect(hash[Rack::SET_COOKIE]).to include("path=/test;")
     end
 
-    it 'writes auth token for authorized reqs' do
+    it "writes auth token for authorized reqs" do
       Rack::MiniProfiler.config.authorization_mode = :allow_authorized
       Rack::MiniProfiler.authorize_request
       hash = {}
@@ -63,7 +63,7 @@ describe Rack::MiniProfiler::ClientSettings do
       expect(hash[Rack::SET_COOKIE]).to include(@store.allowed_tokens.join("|"))
     end
 
-    it 'does nothing on short unauthed requests' do
+    it "does nothing on short unauthed requests" do
       Rack::MiniProfiler.config.authorization_mode = :allow_authorized
       Rack::MiniProfiler.deauthorize_request
       hash = {}
@@ -72,7 +72,7 @@ describe Rack::MiniProfiler::ClientSettings do
       expect(hash).to eq({})
     end
 
-    it 'discards on long unauthed requests' do
+    it "discards on long unauthed requests" do
       Rack::MiniProfiler.config.authorization_mode = :allow_authorized
       Rack::MiniProfiler.deauthorize_request
       hash = {}
@@ -88,8 +88,13 @@ describe Rack::MiniProfiler::ClientSettings do
     after { Rack::MiniProfiler.reset_config }
 
     def build_settings(cookie = nil)
-      env = cookie ? { "HTTP_COOKIE" => "__profilin=#{URI.encode_www_form_component(cookie)};" } : {}
-      Rack::MiniProfiler::ClientSettings.new(env, Rack::MiniProfiler::MemoryStore.new, Process.clock_gettime(Process::CLOCK_MONOTONIC))
+      env =
+        cookie ? { "HTTP_COOKIE" => "__profilin=#{URI.encode_www_form_component(cookie)};" } : {}
+      Rack::MiniProfiler::ClientSettings.new(
+        env,
+        Rack::MiniProfiler::MemoryStore.new,
+        Process.clock_gettime(Process::CLOCK_MONOTONIC),
+      )
     end
 
     it "uses normal backtraces by default" do
@@ -121,8 +126,12 @@ describe Rack::MiniProfiler::ClientSettings do
   end
 
   it "does not have settings by default" do
-    expect(Rack::MiniProfiler::ClientSettings.new({}, Rack::MiniProfiler::MemoryStore.new, Process.clock_gettime(Process::CLOCK_MONOTONIC))
-      .has_valid_cookie?).to eq(false)
+    expect(
+      Rack::MiniProfiler::ClientSettings.new(
+        {},
+        Rack::MiniProfiler::MemoryStore.new,
+        Process.clock_gettime(Process::CLOCK_MONOTONIC),
+      ).has_valid_cookie?,
+    ).to eq(false)
   end
-
 end

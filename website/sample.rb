@@ -1,19 +1,19 @@
 # frozen_string_literal: true
 
-require 'stackprof'
-require 'rack-mini-profiler'
-require 'sinatra'
-require 'sinatra/base'
-require 'sqlite3'
-require 'pg'
-require 'patches/db/pg'
-require 'redis_client'
-require 'mini_profiler/redis_middleware'
+require "stackprof"
+require "rack-mini-profiler"
+require "sinatra"
+require "sinatra/base"
+require "sqlite3"
+require "pg"
+require "patches/db/pg"
+require "redis_client"
+require "mini_profiler/redis_middleware"
 
 class SampleStorage < Rack::MiniProfiler::MemoryStore
   def initialize(args)
     super
-    @discourse = JSON.parse(File.read(File.join(__dir__, 'data.json')))
+    @discourse = JSON.parse(File.read(File.join(__dir__, "data.json")))
     @multipliers = [10, 100, 1000]
     @time_units = [1, 60, 3600, 3600 * 24]
     @time_multipliers = (1..60).to_a
@@ -27,7 +27,7 @@ class SampleStorage < Rack::MiniProfiler::MemoryStore
   # path. Keep the unviewed queue empty so each response reports only its ID.
   def set_unviewed(_user, id)
     page = self.load(id)
-    return unless page && page[:request_path] == '/'
+    return unless page && page[:request_path] == "/"
     sample = recording(id)
     # MemoryStore expires pages by monotonic milliseconds, not the recording's /Date(...)/ string.
     %i[started request_path request_method response_status].each { |key| sample[key] = page[key] }
@@ -47,7 +47,7 @@ class SampleStorage < Rack::MiniProfiler::MemoryStore
         overview[group_name] = {
           worst_score: ss.duration_ms,
           best_score: ss.duration_ms,
-          snapshots_count: 1
+          snapshots_count: 1,
         }
       end
     end
@@ -63,7 +63,7 @@ class SampleStorage < Rack::MiniProfiler::MemoryStore
   private
 
   def recording(id)
-    Rack::MiniProfiler::TimerStruct::Page.from_hash(@discourse.merge('id' => id))
+    Rack::MiniProfiler::TimerStruct::Page.from_hash(@discourse.merge("id" => id))
   end
 
   def snapshots
@@ -78,21 +78,22 @@ class SampleStorage < Rack::MiniProfiler::MemoryStore
       users#index
       /some/fairly/long/path/here
     ]
-    @sample_snapshots = methods.product(paths).map do |method, path|
-      create_fake_snapshot(
-        methods.sample,
-        paths.sample,
-        SecureRandom.rand * @multipliers.sample,
-        ((Time.now.to_f - @time_units.sample * @time_multipliers.sample) * 1000).round
-      )
-    end
+    @sample_snapshots =
+      methods
+        .product(paths)
+        .map do |method, path|
+          create_fake_snapshot(
+            methods.sample,
+            paths.sample,
+            SecureRandom.rand * @multipliers.sample,
+            ((Time.now.to_f - @time_units.sample * @time_multipliers.sample) * 1000).round,
+          )
+        end
   end
 
   def create_fake_snapshot(method, path, duration, started_at)
-    page = Rack::MiniProfiler::TimerStruct::Page.new({
-      'PATH_INFO' => path,
-      'REQUEST_METHOD' => method
-    })
+    page =
+      Rack::MiniProfiler::TimerStruct::Page.new({ "PATH_INFO" => path, "REQUEST_METHOD" => method })
     page[:root].record_time(duration)
     page[:started_at] = started_at
     page[:sql_count] = (SecureRandom.rand * @multipliers.sample).round
@@ -111,9 +112,7 @@ Rack::MiniProfiler.config.backtrace_remove = "#{__dir__}/"
 Rack::MiniProfiler.config.backtrace_includes = [/^sample\.rb:/]
 Rack::MiniProfiler.config.backtrace_ignores = [/\bbooks_query\b/]
 Rack::MiniProfiler.config.snapshot_hidden_custom_fields += ["application Version"]
-Rack::MiniProfiler.config.storage_failure = ->(e) do
-  puts e
-end
+Rack::MiniProfiler.config.storage_failure = ->(e) { puts e }
 
 class Rack::MiniProfiler
   private
@@ -132,11 +131,11 @@ class Sample < Sinatra::Base
     fib(n - 1) + fib(n - 2)
   end
 
-  get '/' do
-    File.read(File.join(__dir__, 'index.html'))
+  get "/" do
+    File.read(File.join(__dir__, "index.html"))
   end
 
-  get '/favicon.ico' do
+  get "/favicon.ico" do
     204
   end
 
@@ -146,89 +145,93 @@ class Sample < Sinatra::Base
     Rack::MiniProfiler.record_sql(sql, milliseconds)
   end
 
-  before '/ajax/*' do
+  before "/ajax/*" do
     Rack::MiniProfiler.authorize_request
     content_type :json
   end
 
-  get '/ajax/unread' do
-    Rack::MiniProfiler.step('Read cached notifications') do
-      2.times { Rack::MiniProfiler.counter('redis') { sleep 0.004 } }
+  get "/ajax/unread" do
+    Rack::MiniProfiler.step("Read cached notifications") do
+      2.times { Rack::MiniProfiler.counter("redis") { sleep 0.004 } }
     end
     JSON.generate(unread: 3)
   end
 
-  get '/ajax/topics' do
-    Rack::MiniProfiler.step('Load latest topics') do
-      Rack::MiniProfiler.counter('redis') { sleep 0.003 }
-      query('SELECT id, title FROM topics ORDER BY bumped_at DESC LIMIT 20', 25)
-      Rack::MiniProfiler.step('Load authors') do
-        query('SELECT id, username FROM users WHERE id IN (1, 2, 3)', 12)
+  get "/ajax/topics" do
+    Rack::MiniProfiler.step("Load latest topics") do
+      Rack::MiniProfiler.counter("redis") { sleep 0.003 }
+      query("SELECT id, title FROM topics ORDER BY bumped_at DESC LIMIT 20", 25)
+      Rack::MiniProfiler.step("Load authors") do
+        query("SELECT id, username FROM users WHERE id IN (1, 2, 3)", 12)
       end
-      query('SELECT id, name FROM categories ORDER BY name', 8)
+      query("SELECT id, name FROM categories ORDER BY name", 8)
     end
     JSON.generate(topics: 20)
   end
 
-  get '/ajax/slow' do
-    Rack::MiniProfiler.step('Slow queries') do
-      [60, 300, 500].each do |ms|
-        query("SELECT pg_sleep(#{ms / 1000.0})", ms)
-      end
+  get "/ajax/slow" do
+    Rack::MiniProfiler.step("Slow queries") do
+      [60, 300, 500].each { |ms| query("SELECT pg_sleep(#{ms / 1000.0})", ms) }
     end
     JSON.generate(queries: 3)
   end
 
   # Seed once outside request timings. Puma threads share this in-memory database.
-  BOOKS_DB = SQLite3::Database.new(':memory:')
+  BOOKS_DB = SQLite3::Database.new(":memory:")
   BOOKS_LOCK = Mutex.new
-  BOOKS_DB.execute('CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)')
-  BOOKS_DB.execute('CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, author_id INTEGER)')
-  10.times do |i|
-    BOOKS_DB.execute('INSERT INTO authors VALUES (?, ?)', [i + 1, "Author #{i + 1}"])
-  end
+  BOOKS_DB.execute("CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)")
+  BOOKS_DB.execute("CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT, author_id INTEGER)")
+  10.times { |i| BOOKS_DB.execute("INSERT INTO authors VALUES (?, ?)", [i + 1, "Author #{i + 1}"]) }
   50.times do |i|
-    BOOKS_DB.execute('INSERT INTO books VALUES (?, ?, ?)', [i + 1, "Book #{i + 1}", i % 10 + 1])
+    BOOKS_DB.execute("INSERT INTO books VALUES (?, ?, ?)", [i + 1, "Book #{i + 1}", i % 10 + 1])
   end
 
   def books_query(sql)
     # Keep sub-millisecond precision: even 50 in-memory lookups can round to 0ms individually.
     start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     rows = BOOKS_LOCK.synchronize { BOOKS_DB.execute(sql) }
-    Rack::MiniProfiler.record_sql(sql, (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000, round_trips: 0)
+    Rack::MiniProfiler.record_sql(
+      sql,
+      (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000,
+      round_trips: 0,
+    )
     rows
   end
 
   def books_page(preload:)
-    books = Rack::MiniProfiler.step('Load books') do
-      books_query('SELECT title, author_id FROM books ORDER BY id')
-    end
-    if preload
-      authors = Rack::MiniProfiler.step('Preload authors') do
-        books_query('SELECT id, name FROM authors').to_h
+    books =
+      Rack::MiniProfiler.step("Load books") do
+        books_query("SELECT title, author_id FROM books ORDER BY id")
       end
+    if preload
+      authors =
+        Rack::MiniProfiler.step("Preload authors") do
+          books_query("SELECT id, name FROM authors").to_h
+        end
     end
 
-    rows = Rack::MiniProfiler.step('books/index') do
-      books.map do |title, author_id|
-        Rack::MiniProfiler.step('books/_book') do
-          name = if authors
-            authors.fetch(author_id)
-          else
-            books_query("SELECT name FROM authors WHERE id = #{author_id}").dig(0, 0)
+    rows =
+      Rack::MiniProfiler.step("books/index") do
+        books.map do |title, author_id|
+          Rack::MiniProfiler.step("books/_book") do
+            name =
+              if authors
+                authors.fetch(author_id)
+              else
+                books_query("SELECT name FROM authors WHERE id = #{author_id}").dig(0, 0)
+              end
+            "<li>#{title} by #{name}</li>"
           end
-          "<li>#{title} by #{name}</li>"
         end
       end
-    end
     "<html><body><h1>Books</h1><ol>#{rows.join}</ol></body></html>"
   end
 
-  get '/books' do
+  get "/books" do
     books_page(preload: false)
   end
 
-  get '/books/preloaded' do
+  get "/books/preloaded" do
     books_page(preload: true)
   end
 
@@ -238,15 +241,13 @@ class Sample < Sinatra::Base
   PG_AUTHOR = "SELECT 'Author ' || id FROM generate_series(1, 10) AS id WHERE id = $1::int"
 
   def pg_authors(db, books, pipelined)
-    unless pipelined
-      return books.map { |_, id| db.exec_params(PG_AUTHOR, [id]).getvalue(0, 0) }
-    end
+    return books.map { |_, id| db.exec_params(PG_AUTHOR, [id]).getvalue(0, 0) } unless pipelined
 
     db.enter_pipeline_mode
     books.each { |_, id| db.send_query_params(PG_AUTHOR, [id]) }
     db.pipeline_sync
     names = books.map { db.get_last_result.getvalue(0, 0) }
-    raise 'Missing pipeline sync' unless db.get_result.result_status == PG::PGRES_PIPELINE_SYNC
+    raise "Missing pipeline sync" unless db.get_result.result_status == PG::PGRES_PIPELINE_SYNC
     db.get_result # consume the terminating nil
     db.exit_pipeline_mode
     names
@@ -254,35 +255,42 @@ class Sample < Sinatra::Base
 
   def redis_books(books, pipelined)
     # Optional read-only cache probes. No keys are created or modified.
-    client = RedisClient.config(
-      url: ENV.fetch('BOOKS_REDIS_URL'), protocol: 2,
-      middlewares: [Rack::MiniProfiler::RedisMiddleware]
-    ).new_client
-    probe = ->(redis) { books.each_index { |i| redis.call('EXISTS', "mini-profiler:book:#{i + 1}") } }
+    client =
+      RedisClient.config(
+        url: ENV.fetch("BOOKS_REDIS_URL"),
+        protocol: 2,
+        middlewares: [Rack::MiniProfiler::RedisMiddleware],
+      ).new_client
+    probe = ->(redis) do
+      books.each_index { |i| redis.call("EXISTS", "mini-profiler:book:#{i + 1}") }
+    end
     pipelined ? client.pipelined(&probe) : probe.call(client)
   ensure
     client&.close
   end
 
   get %r{/books/(?<mode>sequential|pipelined)} do
-    pipelined = params[:mode] == 'pipelined'
-    PG.connect(ENV.fetch('BOOKS_PG_URL', 'dbname=postgres'), connect_timeout: 3) do |db|
-      books = Rack::MiniProfiler.step('Load books') { db.exec(PG_BOOKS).values }
-      names = Rack::MiniProfiler.step('Load authors') { pg_authors(db, books, pipelined) }
-      if ENV['BOOKS_REDIS_URL']
-        Rack::MiniProfiler.step('Check book cache') { redis_books(books, pipelined) }
+    pipelined = params[:mode] == "pipelined"
+    PG.connect(ENV.fetch("BOOKS_PG_URL", "dbname=postgres"), connect_timeout: 3) do |db|
+      books = Rack::MiniProfiler.step("Load books") { db.exec(PG_BOOKS).values }
+      names = Rack::MiniProfiler.step("Load authors") { pg_authors(db, books, pipelined) }
+      if ENV["BOOKS_REDIS_URL"]
+        Rack::MiniProfiler.step("Check book cache") { redis_books(books, pipelined) }
       end
       rows = books.each_with_index.map { |(title, _), i| "<li>#{title} by #{names[i]}</li>" }
       "<html><body><h1>Books</h1><ol>#{rows.join}</ol></body></html>"
     end
   rescue PG::ConnectionBad
-    halt 503, 'Start PostgreSQL locally or set BOOKS_PG_URL and restart the playground.'
+    halt 503, "Start PostgreSQL locally or set BOOKS_PG_URL and restart the playground."
   rescue RedisClient::ConnectionError
-    halt 503, 'Check BOOKS_REDIS_URL or unset it and restart the playground.'
+    halt 503, "Check BOOKS_REDIS_URL or unset it and restart the playground."
   end
 
-  get '/test_flamegraph' do
-    5.times { |n| fib(31 + n); sleep 0.1 }
+  get "/test_flamegraph" do
+    5.times do |n|
+      fib(31 + n)
+      sleep 0.1
+    end
     +"This page is for testing flamegraphs. Append `?pp=flamegraph` to see a flamegraph for this page."
   end
 end

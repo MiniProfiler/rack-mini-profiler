@@ -1,9 +1,9 @@
 # frozen_string_literal: true
 
-require 'ipaddr'
-require 'net/http'
-require 'stringio'
-require 'uri'
+require "ipaddr"
+require "net/http"
+require "stringio"
+require "uri"
 
 class ::Rack::MiniProfiler::SnapshotsTransporter
   @@transported_snapshots_count = 0
@@ -33,12 +33,12 @@ class ::Rack::MiniProfiler::SnapshotsTransporter
     # explicitly opted into via config.snapshots_transport_allow_http.
     def secure_destination?(uri, allow_http: false)
       return false unless URI::HTTP === uri && uri.hostname && !uri.hostname.empty?
-      return true if uri.scheme == 'https'
+      return true if uri.scheme == "https"
       allow_http || loopback?(uri.hostname)
     end
 
     def loopback?(host)
-      return true if host.casecmp?('localhost')
+      return true if host.casecmp?("localhost")
       IPAddr.new(host).loopback?
     rescue IPAddr::InvalidAddressError
       false
@@ -72,42 +72,40 @@ class ::Rack::MiniProfiler::SnapshotsTransporter
   end
 
   def flush_buffer
-    buffer_content = @buffer_mutex.synchronize do
-      @buffer.dup if @buffer.size > 0
-    end
+    buffer_content = @buffer_mutex.synchronize { @buffer.dup if @buffer.size > 0 }
     if buffer_content
       headers = {
-        'Content-Type' => 'application/json',
-        'Mini-Profiler-Transport-Auth' => @auth_key
+        "Content-Type" => "application/json",
+        "Mini-Profiler-Transport-Auth" => @auth_key,
       }
       json = { snapshots: buffer_content }.to_json
-      body = if @gzip_requests
-        require 'zlib'
-        io = StringIO.new
-        gzip_writer = Zlib::GzipWriter.new(io)
-        gzip_writer.write(json)
-        gzip_writer.close
-        headers['Content-Encoding'] = 'gzip'
-        io.string
-      else
-        json
-      end
+      body =
+        if @gzip_requests
+          require "zlib"
+          io = StringIO.new
+          gzip_writer = Zlib::GzipWriter.new(io)
+          gzip_writer.write(json)
+          gzip_writer.close
+          headers["Content-Encoding"] = "gzip"
+          io.string
+        else
+          json
+        end
       request = Net::HTTP::Post.new(@uri, headers)
       request.body = body
       http = Net::HTTP.new(@uri.hostname, @uri.port)
-      http.use_ssl = @uri.scheme == 'https'
-      res = begin
-        http.request(request)
-      rescue StandardError => e
-        log("MiniProfiler snapshots transport failed: #{e.class}")
-        nil
-      end
+      http.use_ssl = @uri.scheme == "https"
+      res =
+        begin
+          http.request(request)
+        rescue StandardError => e
+          log("MiniProfiler snapshots transport failed: #{e.class}")
+          nil
+        end
       if res && res.code.to_i == 200
         @@successful_http_requests_count += 1
         @@transported_snapshots_count += buffer_content.size
-        @buffer_mutex.synchronize do
-          @buffer -= buffer_content
-        end
+        @buffer_mutex.synchronize { @buffer -= buffer_content }
         @consecutive_failures_count = 0
       else
         @@failed_http_requests_count += 1
@@ -124,9 +122,13 @@ class ::Rack::MiniProfiler::SnapshotsTransporter
 
   def destination_uri(config)
     uri = URI(config.snapshots_transport_destination_url.to_s)
-    return uri if self.class.secure_destination?(uri, allow_http: config.snapshots_transport_allow_http)
-    log("MiniProfiler snapshots transport disabled: snapshots_transport_destination_url must use https " \
-        "(plain http is allowed for loopback hosts or with snapshots_transport_allow_http = true)")
+    if self.class.secure_destination?(uri, allow_http: config.snapshots_transport_allow_http)
+      return uri
+    end
+    log(
+      "MiniProfiler snapshots transport disabled: snapshots_transport_destination_url must use https " \
+        "(plain http is allowed for loopback hosts or with snapshots_transport_allow_http = true)",
+    )
     nil
   rescue URI::InvalidURIError
     log("MiniProfiler snapshots transport disabled: invalid snapshots_transport_destination_url")
@@ -144,12 +146,13 @@ class ::Rack::MiniProfiler::SnapshotsTransporter
 
   def start_thread
     return if @thread&.alive? || @testing
-    @thread = Thread.new do
-      while true
-        sleep requests_interval
-        safe_flush
+    @thread =
+      Thread.new do
+        while true
+          sleep requests_interval
+          safe_flush
+        end
       end
-    end
   end
 
   # Never let an unexpected error end the worker thread.

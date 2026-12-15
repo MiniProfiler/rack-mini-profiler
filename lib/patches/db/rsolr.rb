@@ -5,13 +5,14 @@ class RSolr::Connection
   def execute_with_profiling(client, request_context)
     return execute_without_profiling(client, request_context) unless SqlPatches.should_measure?
 
-    start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    result       = execute_without_profiling(client, request_context)
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = execute_without_profiling(client, request_context)
     elapsed_time = SqlPatches.elapsed_time(start)
 
     data = "#{request_context[:method].upcase} #{request_context[:uri]}".dup
     if (request_context[:method] == :post) && request_context[:data]
-      if request_context[:headers].include?("Content-Type") && (request_context[:headers]["Content-Type"] == "text/xml")
+      if request_context[:headers].include?("Content-Type") &&
+           (request_context[:headers]["Content-Type"] == "text/xml")
         # it's xml, unescaping isn't needed
         data << "\n#{request_context[:data]}"
       else

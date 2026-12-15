@@ -1,14 +1,13 @@
 # frozen_string_literal: true
 
-require 'json'
-require 'securerandom'
+require "json"
+require "securerandom"
 
 module Rack
   class MiniProfiler
     class MemcacheStore < AbstractStore
-
       EXPIRES_IN_SECONDS = 60 * 60 * 24
-      MAX_RETRIES        = 10
+      MAX_RETRIES = 10
 
       # Dalli chooses its read serializer based on the stored flags, not the raw write option.
       # Leave the bytes untouched so the store's JSON parser handles all payloads.
@@ -33,7 +32,7 @@ module Rack
         if @client
           validate_client_serializer
         else
-          require 'dalli' unless defined?(Dalli::Client)
+          require "dalli" unless defined?(Dalli::Client)
           @client = Dalli::Client.new(nil, serializer: RawSerializer, compress: false)
         end
         @expires_in_seconds = (args[:expires_in] || EXPIRES_IN_SECONDS).to_i
@@ -49,7 +48,12 @@ module Rack
       end
 
       def save(page_struct)
-        @client.set("#{@prefix}#{page_struct[:id]}", page_struct.to_storage_json, @expires_in_seconds, raw: true)
+        @client.set(
+          "#{@prefix}#{page_struct[:id]}",
+          page_struct.to_storage_json,
+          @expires_in_seconds,
+          raw: true,
+        )
       end
 
       def load(id)
@@ -92,9 +96,7 @@ module Rack
         now = wall_time
         timeout = Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE
 
-        if key1 && valid_cycle_at?(cycle_at, now, timeout)
-          return [key1, key2].compact
-        end
+        return [key1, key2].compact if key1 && valid_cycle_at?(cycle_at, now, timeout)
 
         # cycle keys
         key2 = key1
@@ -116,7 +118,8 @@ module Rack
         options = @client.instance_variable_get(:@options)
         return if options && options[:serializer].equal?(RawSerializer)
 
-        raise ArgumentError, 'Configure Dalli with serializer: Rack::MiniProfiler::MemcacheStore::RawSerializer or omit client:'
+        raise ArgumentError,
+              "Configure Dalli with serializer: Rack::MiniProfiler::MemcacheStore::RawSerializer or omit client:"
       end
 
       def unviewed_key(user)
@@ -129,11 +132,15 @@ module Rack
         key = unviewed_key(user)
         expiry = entry_expiry
         MAX_RETRIES.times do
-          updated = @client.cas(key, @expires_in_seconds, raw: true) do |raw|
-            entries = yield(unviewed_entries(raw), expiry)
-            ::JSON.generate(live_entries(entries))
+          updated =
+            @client.cas(key, @expires_in_seconds, raw: true) do |raw|
+              entries = yield(unviewed_entries(raw), expiry)
+              ::JSON.generate(live_entries(entries))
+            end
+          if updated ||
+               @client.add(key, ::JSON.generate(yield({}, expiry)), @expires_in_seconds, raw: true)
+            break
           end
-          break if updated || @client.add(key, ::JSON.generate(yield({}, expiry)), @expires_in_seconds, raw: true)
         end
       end
 

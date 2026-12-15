@@ -1,12 +1,11 @@
 # frozen_string_literal: true
 
 class Rack::MiniProfiler::NoBrainerProfiler
-
   def on_query(env)
     if SqlPatches.should_measure?
-      not_indexed = env[:criteria] && env[:criteria].where_present? &&
-                        !env[:criteria].where_indexed? &&
-                        !env[:criteria].model.try(:perf_warnings_disabled)
+      not_indexed =
+        env[:criteria] && env[:criteria].where_present? && !env[:criteria].where_indexed? &&
+          !env[:criteria].model.try(:perf_warnings_disabled)
 
       query = "".dup
 
@@ -17,7 +16,7 @@ class Rack::MiniProfiler::NoBrainerProfiler
       # query << "(#{NoBrainer::RQL.type_of(env[:query]).to_s}) "
 
       query << "NOT USING INDEX: " if not_indexed
-      query << env[:query].inspect.delete("\n").gsub(/ +/, ' ') + " "
+      query << env[:query].inspect.delete("\n").gsub(/ +/, " ") + " "
 
       if env[:exception]
         query << "exception: #{env[:exception].class} #{env[:exception].message.split("\n").first} "

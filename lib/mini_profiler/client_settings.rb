@@ -3,19 +3,18 @@
 module Rack
   class MiniProfiler
     class ClientSettings
-
       COOKIE_NAME = "__profilin"
 
       # BACKTRACE_DEFAULT means "no override": use config.default_backtrace_level
       BACKTRACE_DEFAULT = nil
-      BACKTRACE_FULL    = 1
-      BACKTRACE_NONE    = 2
-      BACKTRACE_NORMAL  = 3
+      BACKTRACE_FULL = 1
+      BACKTRACE_NONE = 2
+      BACKTRACE_NORMAL = 3
 
       BACKTRACE_LEVELS = {
         normal: BACKTRACE_NORMAL,
         none: BACKTRACE_NONE,
-        full: BACKTRACE_FULL
+        full: BACKTRACE_FULL,
       }.freeze
 
       attr_accessor :disable_profiling
@@ -34,11 +33,14 @@ module Rack
         @allowed_tokens, @orig_auth_tokens = nil
 
         if @cookie
-          @cookie.split(",").map { |pair| pair.split("=") }.each do |k, v|
-            @orig_disable_profiling = @disable_profiling = (v == 't') if k == "dp"
-            @backtrace_level = v.to_i if k == "bt"
-            @orig_auth_tokens = v.to_s.split("|") if k == "a"
-          end
+          @cookie
+            .split(",")
+            .map { |pair| pair.split("=") }
+            .each do |k, v|
+              @orig_disable_profiling = @disable_profiling = (v == "t") if k == "dp"
+              @backtrace_level = v.to_i if k == "bt"
+              @orig_auth_tokens = v.to_s.split("|") if k == "a"
+            end
         end
 
         if !@backtrace_level.nil? && (@backtrace_level == 0 || @backtrace_level > BACKTRACE_NORMAL)
@@ -46,7 +48,6 @@ module Rack
         end
 
         @orig_backtrace_level = @backtrace_level
-
       end
 
       def handle_cookie(result, preserve_cookie: false)
@@ -55,7 +56,8 @@ module Rack
         if MiniProfiler.config.authorization_required? && !MiniProfiler.request_authorized?
           # this is non-obvious, don't kill the profiling cookie on errors or short requests
           # this ensures that stuff that never reaches the rails stack does not kill profiling
-          if !preserve_cookie && status.to_i >= 200 && status.to_i < 300 && ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - @start) > 0.1)
+          if !preserve_cookie && status.to_i >= 200 && status.to_i < 300 &&
+               ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - @start) > 0.1)
             discard_cookie!(headers)
           end
         else
@@ -76,26 +78,27 @@ module Rack
           tokens_changed = !@orig_auth_tokens || ((tokens - @orig_auth_tokens).length > 0)
         end
 
-        if  @orig_disable_profiling != @disable_profiling ||
-            @orig_backtrace_level != @backtrace_level ||
-            @cookie.nil? ||
-            tokens_changed
-
+        if @orig_disable_profiling != @disable_profiling ||
+             @orig_backtrace_level != @backtrace_level || @cookie.nil? || tokens_changed
           settings = { "p" => "t" }
-          settings["dp"] = "t"                  if @disable_profiling
-          settings["bt"] = @backtrace_level     if @backtrace_level
+          settings["dp"] = "t" if @disable_profiling
+          settings["bt"] = @backtrace_level if @backtrace_level
           settings["a"] = tokens.join("|") if tokens && !tokens.empty?
           settings_string = settings.map { |k, v| "#{k}=#{v}" }.join(",")
           cookie = { value: settings_string, path: MiniProfiler.config.cookie_path, httponly: true }
           cookie[:secure] = true if @request.ssl?
-          cookie[:same_site] = 'Lax'
+          cookie[:same_site] = "Lax"
           Rack::Utils.set_cookie_header!(headers, COOKIE_NAME, cookie)
         end
       end
 
       def discard_cookie!(headers)
         if @cookie
-          Rack::Utils.delete_cookie_header!(headers, COOKIE_NAME, path: MiniProfiler.config.cookie_path)
+          Rack::Utils.delete_cookie_header!(
+            headers,
+            COOKIE_NAME,
+            path: MiniProfiler.config.cookie_path,
+          )
         end
       end
 
@@ -111,9 +114,9 @@ module Rack
             end
           end
 
-          valid_cookie = @allowed_tokens &&
-            (Array === @orig_auth_tokens) &&
-            ((@allowed_tokens & @orig_auth_tokens).length > 0)
+          valid_cookie =
+            @allowed_tokens && (Array === @orig_auth_tokens) &&
+              ((@allowed_tokens & @orig_auth_tokens).length > 0)
         end
 
         valid_cookie

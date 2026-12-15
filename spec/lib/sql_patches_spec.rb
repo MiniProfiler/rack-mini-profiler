@@ -1,33 +1,29 @@
 # frozen_string_literal: true
 
 # this enables activerecord, and allows us to test the auto detection logic
-require 'active_record'
+require "active_record"
 
 describe SqlPatches do
   # and patched= to some extent
   describe ".all_patch_files" do
     it "uses env variable" do
-      with_patch_env("custom1") do
-        expect(SqlPatches.all_patch_files).to eq(["custom1"])
-      end
+      with_patch_env("custom1") { expect(SqlPatches.all_patch_files).to eq(["custom1"]) }
     end
 
     it "uses supports multiple env variable" do
       with_patch_env("custom1,custom2") do
-        expect(SqlPatches.all_patch_files).to eq(["custom1", "custom2"])
+        expect(SqlPatches.all_patch_files).to eq(%w[custom1 custom2])
       end
     end
 
     it "strips whitespace from env variable" do
       with_patch_env("custom1, custom2") do
-        expect(SqlPatches.all_patch_files).to eq(["custom1", "custom2"])
+        expect(SqlPatches.all_patch_files).to eq(%w[custom1 custom2])
       end
     end
 
     it "allows env var to turn off" do
-      with_patch_env("false") do
-        expect(SqlPatches.all_patch_files).to eq([])
-      end
+      with_patch_env("false") { expect(SqlPatches.all_patch_files).to eq([]) }
     end
 
     it "uses detection of env variable is not defined" do

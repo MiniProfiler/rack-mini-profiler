@@ -1,13 +1,12 @@
 # frozen_string_literal: true
 
-require 'json'
+require "json"
 
 module Rack
   class MiniProfiler
     module TimerStruct
       # A base class for timing structures
       class Base
-
         def initialize(attrs = {})
           @attributes = attrs
         end

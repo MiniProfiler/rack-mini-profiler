@@ -1,15 +1,16 @@
 # frozen_string_literal: true
 
-require 'fileutils'
-require_relative './railtie_methods'
+require "fileutils"
+require_relative "./railtie_methods"
 
 module Rack::MiniProfilerRails
   extend Rack::MiniProfilerRailsMethods
 
   # call direct if needed to do a defer init
   def self.initialize!(app)
-
-    raise "MiniProfilerRails initialized twice. Set `require: false' for rack-mini-profiler in your Gemfile" if defined?(@already_initialized) && @already_initialized
+    if defined?(@already_initialized) && @already_initialized
+      raise "MiniProfilerRails initialized twice. Set `require: false' for rack-mini-profiler in your Gemfile"
+    end
 
     c = Rack::MiniProfiler.config
 
@@ -22,9 +23,7 @@ module Rack::MiniProfilerRails
     #
     # NOTE: this must be set here with = and not ||=
     #  The out of the box default is "true"
-    c.pre_authorize_cb = lambda { |env|
-      !Rails.env.test?
-    }
+    c.pre_authorize_cb = lambda { |env| !Rails.env.test? }
 
     c.skip_paths ||= []
 
@@ -34,19 +33,20 @@ module Rack::MiniProfilerRails
       c.skip_paths << wp_assets_path if wp_assets_path
     end
 
-    unless Rails.env.local?
-      c.authorization_mode = :allow_authorized
-    end
+    c.authorization_mode = :allow_authorized unless Rails.env.local?
 
-    if Rails.logger
-      c.logger = Rails.logger
-    end
+    c.logger = Rails.logger if Rails.logger
 
     # The file store is just so much less flaky
     # If the user has not changed from the default memory store then switch to the file store, otherwise keep what the user set
     if c.storage == Rack::MiniProfiler::MemoryStore && c.storage_options.nil?
-      base_path = Rails.application.config.paths['tmp'].first rescue "#{Rails.root}/tmp"
-      tmp       = base_path + '/miniprofiler'
+      base_path =
+        begin
+          Rails.application.config.paths["tmp"].first
+        rescue StandardError
+          "#{Rails.root}/tmp"
+        end
+      tmp = base_path + "/miniprofiler"
 
       c.storage_options = { path: tmp }
       c.storage = Rack::MiniProfiler::FileStore
@@ -54,7 +54,7 @@ module Rack::MiniProfilerRails
 
     # Quiet the SQL stack traces
     c.backtrace_remove = Rails.root.to_s + "/"
-    c.backtrace_includes =  [/^\/?(app|config|lib|test)/]
+    c.backtrace_includes = [%r{^/?(app|config|lib|test)}]
     c.skip_schema_queries = Rails.env.local?
 
     # Install the Middleware
@@ -63,18 +63,22 @@ module Rack::MiniProfilerRails
     if ::Rack::MiniProfiler.patch_rails?
       # Attach to various Rails methods
       ActiveSupport.on_load(:action_controller) do
-        ::Rack::MiniProfiler.profile_method(ActionController::Base, :process) { |action| "Executing action: #{action}" }
+        ::Rack::MiniProfiler.profile_method(ActionController::Base, :process) do |action|
+          "Executing action: #{action}"
+        end
       end
 
       ActiveSupport.on_load(:action_view) do
-        ::Rack::MiniProfiler.profile_method(ActionView::Template, :render) { |x, y| "Rendering: #{@virtual_path}" }
+        ::Rack::MiniProfiler.profile_method(ActionView::Template, :render) do |x, y|
+          "Rendering: #{@virtual_path}"
+        end
       end
     else
       subscribe("start_processing.action_controller") do |name, start, finish, id, payload|
         next if !should_measure?
 
         current = Rack::MiniProfiler.current
-        controller_name = payload[:controller].sub(/Controller\z/, '').downcase
+        controller_name = payload[:controller].sub(/Controller\z/, "").downcase
         description = "Executing: #{controller_name}##{payload[:action]}"
         Thread.current[get_key(payload)] = current.current_timer
         Rack::MiniProfiler.current.current_timer = current.current_timer.add_child(description)
@@ -112,13 +116,13 @@ module Rack::MiniProfilerRails
           next if payload[:name] =~ /SCHEMA/ && Rack::MiniProfiler.config.skip_schema_queries
 
           connection = payload[:connection]
-          local = connection.respond_to?(:adapter_name) && connection.adapter_name == 'SQLite'
+          local = connection.respond_to?(:adapter_name) && connection.adapter_name == "SQLite"
           Rack::MiniProfiler.record_sql(
             payload[:sql],
             (finish - start) * 1000,
             Rack::MiniProfiler.binds_to_params(payload[:binds]),
             payload[:cached],
-            round_trips: local ? 0 : 1
+            round_trips: local ? 0 : 1,
           )
         end
 
@@ -128,7 +132,7 @@ module Rack::MiniProfilerRails
           Rack::MiniProfiler.report_reader_duration(
             (finish - start) * 1000,
             payload[:record_count],
-            payload[:class_name]
+            payload[:class_name],
           )
         end
       end
@@ -138,12 +142,13 @@ module Rack::MiniProfilerRails
 
   def self.create_engine
     return if defined?(Rack::MiniProfilerRails::Engine)
-    klass = Class.new(::Rails::Engine) do
-      engine_name 'rack-mini-profiler'
-      config.assets.paths << File.expand_path('../../html', __FILE__)
-      config.assets.precompile << 'rack-mini-profiler.js'
-      config.assets.precompile << 'rack-mini-profiler.css'
-    end
+    klass =
+      Class.new(::Rails::Engine) do
+        engine_name "rack-mini-profiler"
+        config.assets.paths << File.expand_path("../../html", __FILE__)
+        config.assets.precompile << "rack-mini-profiler.js"
+        config.assets.precompile << "rack-mini-profiler.css"
+      end
     Rack::MiniProfilerRails.const_set("Engine", klass)
   end
 
@@ -158,22 +163,21 @@ module Rack::MiniProfilerRails
   end
 
   def self.get_key(payload)
-    "mini_profiler_parent_timer_#{payload[:controller]}_#{payload[:action]}".to_sym
+    :"mini_profiler_parent_timer_#{payload[:controller]}_#{payload[:action]}"
   end
 
   def self.shorten_identifier(identifier)
-    identifier.split('/').last(2).join('/')
+    identifier.split("/").last(2).join("/")
   end
 
   def self.serves_static_assets?(app)
     config = app.config
 
-    if !config.respond_to?(:assets) || !config.assets.respond_to?(:prefix)
-      return false
-    end
+    return false if !config.respond_to?(:assets) || !config.assets.respond_to?(:prefix)
 
     if ::Rails.version >= "5.1.0"
-      ::Rails.configuration.public_file_server.enabled || ::Rails.configuration.assets.unknown_asset_fallback
+      ::Rails.configuration.public_file_server.enabled ||
+        ::Rails.configuration.assets.unknown_asset_fallback
     elsif ::Rails.version >= "5.0.0"
       ::Rails.configuration.public_file_server.enabled
     elsif ::Rails.version >= "4.2.0"
@@ -184,7 +188,6 @@ module Rack::MiniProfilerRails
   end
 
   class Railtie < ::Rails::Railtie
-
     initializer "rack_mini_profiler.configure_rails_initialization" do |app|
       Rack::MiniProfilerRails.initialize!(app)
     end
@@ -193,10 +196,9 @@ module Rack::MiniProfilerRails
     # stack than Rack::MiniProfiler
     config.after_initialize do |app|
       middlewares = app.middleware.middlewares
-      if Rack::MiniProfiler.config.suppress_encoding.nil? &&
-          middlewares.include?(Rack::Deflater) &&
-          middlewares.include?(Rack::MiniProfiler) &&
-          middlewares.index(Rack::Deflater) > middlewares.index(Rack::MiniProfiler)
+      if Rack::MiniProfiler.config.suppress_encoding.nil? && middlewares.include?(Rack::Deflater) &&
+           middlewares.include?(Rack::MiniProfiler) &&
+           middlewares.index(Rack::Deflater) > middlewares.index(Rack::MiniProfiler)
         Rack::MiniProfiler.config.suppress_encoding = true
       end
     end

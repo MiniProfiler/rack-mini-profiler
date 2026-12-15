@@ -3,7 +3,6 @@
 module Rack
   class MiniProfiler
     module ProfilingMethods
-
       # A local query or a continuation of a pipelined batch adds no client exchange.
       def record_sql(query, elapsed_ms, params = nil, cached = nil, round_trips: 1)
         return unless current && current.current_timer
@@ -16,7 +15,7 @@ module Rack
           c.skip_backtrace,
           c.full_backtrace,
           cached,
-          round_trips: round_trips
+          round_trips: round_trips,
         )
       end
 
@@ -26,7 +25,7 @@ module Rack
 
       def start_step(name)
         return unless current
-        parent_timer          = current.current_timer
+        parent_timer = current.current_timer
         current.current_timer = current_timer = current.current_timer.add_child(name)
         [current_timer, parent_timer]
       end
@@ -41,7 +40,7 @@ module Rack
       # perform a profiling step on given block
       def step(name, opts = nil)
         if current
-          parent_timer          = current.current_timer
+          parent_timer = current.current_timer
           current.current_timer = current_timer = current.current_timer.add_child(name)
           begin
             yield if block_given?
@@ -55,7 +54,6 @@ module Rack
       end
 
       def unprofile_method(klass, method)
-
         clean = clean_method_name(method)
 
         with_profiling = ("#{clean}_with_mini_profiler").intern
@@ -78,9 +76,9 @@ module Rack
 
       def profile_method(klass, method, type = :profile, &blk)
         default_name = type == :counter ? method.to_s : default_method_label(klass, method)
-        clean        = clean_method_name(method)
+        clean = clean_method_name(method)
 
-        with_profiling    = ("#{clean}_with_mini_profiler").intern
+        with_profiling = ("#{clean}_with_mini_profiler").intern
         without_profiling = ("#{clean}_without_mini_profiler").intern
 
         if klass.send :method_defined?, with_profiling
@@ -122,9 +120,7 @@ module Rack
             end
           end
         end
-        if klass.respond_to?(:ruby2_keywords, true)
-          klass.send(:ruby2_keywords, with_profiling)
-        end
+        klass.send(:ruby2_keywords, with_profiling) if klass.respond_to?(:ruby2_keywords, true)
         klass.send :alias_method, method, with_profiling
       end
 
@@ -151,8 +147,8 @@ module Rack
       def counter(type, duration_ms = nil, commands: 1)
         result = nil
         if block_given?
-          start       = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          result      = yield
+          start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          result = yield
           duration_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start).to_f * 1000
         end
         return result if current.nil? || !request_authorized?

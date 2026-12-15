@@ -1,26 +1,26 @@
 # frozen_string_literal: true
 
-require 'json'
-require 'erb'
-require 'rack'
+require "json"
+require "erb"
+require "rack"
 
 if RUBY_VERSION.to_i >= 4
-  require 'cgi/escape'
+  require "cgi/escape"
 else
-  require 'cgi'
+  require "cgi"
 end
 
-require 'mini_profiler/timer_struct'
-require 'mini_profiler/storage'
-require 'mini_profiler/config'
-require 'mini_profiler/profiling_methods'
-require 'mini_profiler/context'
-require 'mini_profiler/profile_summary'
-require 'mini_profiler/client_settings'
-require 'mini_profiler/gc_profiler'
-require 'mini_profiler/snapshots_transporter'
-require 'mini_profiler/views'
-require 'mini_profiler/actions'
+require "mini_profiler/timer_struct"
+require "mini_profiler/storage"
+require "mini_profiler/config"
+require "mini_profiler/profiling_methods"
+require "mini_profiler/context"
+require "mini_profiler/profile_summary"
+require "mini_profiler/client_settings"
+require "mini_profiler/gc_profiler"
+require "mini_profiler/snapshots_transporter"
+require "mini_profiler/views"
+require "mini_profiler/actions"
 
 module Rack
   class MiniProfiler
@@ -43,7 +43,7 @@ module Rack
       # Profile IDs are bearer handles for stored results, so draw them from
       # the OS CSPRNG rather than the process-wide Mersenne Twister.
       def generate_id
-        Random.urandom(13).unpack1('H*')
+        Random.urandom(13).unpack1("H*")
       end
 
       def reset_config
@@ -83,11 +83,12 @@ module Rack
 
       def create_current(env = {}, options = {})
         # profiling the request
-        context               = Context.new
-        context.inject_js     = config.auto_inject && (!env['HTTP_X_REQUESTED_WITH'].eql? 'XMLHttpRequest')
-        context.page_struct   = TimerStruct::Page.new(env)
+        context = Context.new
+        context.inject_js =
+          config.auto_inject && (!env["HTTP_X_REQUESTED_WITH"].eql? "XMLHttpRequest")
+        context.page_struct = TimerStruct::Page.new(env)
         context.current_timer = context.page_struct[:root]
-        self.current          = context
+        self.current = context
       end
 
       def authorize_request
@@ -110,15 +111,16 @@ module Rack
 
       def binds_to_params(binds)
         return if binds.nil? || config.max_sql_param_length == 0
-        params = binds.map do |c|
-          if c.kind_of?(Array)
-            [c.first, c.last]
-          elsif c.respond_to?(:name) && c.respond_to?(:value) # ActiveRecord::Relation::QueryAttribute
-            [c.name, c.value]
-          else # Time, String, Integer
-            ["param", c]
+        params =
+          binds.map do |c|
+            if c.kind_of?(Array)
+              [c.first, c.last]
+            elsif c.respond_to?(:name) && c.respond_to?(:value) # ActiveRecord::Relation::QueryAttribute
+              [c.name, c.value]
+            else # Time, String, Integer
+              ["param", c]
+            end
           end
-        end
         if (skip = config.skip_sql_param_names)
           params.map { |(n, v)| n =~ skip ? [n, nil] : [n, v] }
         else
@@ -127,13 +129,12 @@ module Rack
       end
 
       def snapshots_transporter?
-        !!config.snapshots_transport_destination_url &&
-        !!config.snapshots_transport_auth_key
+        !!config.snapshots_transport_destination_url && !!config.snapshots_transport_auth_key
       end
 
       def redact_sql_queries?
         Thread.current[:mp_ongoing_snapshot] == true &&
-        Rack::MiniProfiler.config.snapshots_redact_sql_queries
+          Rack::MiniProfiler.config.snapshots_redact_sql_queries
       end
     end
 
@@ -143,18 +144,20 @@ module Rack
     def initialize(app, config = nil)
       MiniProfiler.config.merge!(config)
       @config = MiniProfiler.config
-      @app    = app
+      @app = app
       @config.base_url_path += "/" unless @config.base_url_path.end_with? "/"
       unless @config.storage_instance
         @config.storage_instance = @config.storage.new(@config.storage_options)
       end
       @storage = @config.storage_instance
       @can_list_flamegraphs = store_implements?(:flamegraphs)
-      @can_list_snapshots = (store_implements?(:snapshots_overview) || store_implements?(:fetch_snapshots_overview)) &&
-                            (store_implements?(:snapshots_group) || store_implements?(:fetch_snapshots_group))
+      @can_list_snapshots =
+        (store_implements?(:snapshots_overview) || store_implements?(:fetch_snapshots_overview)) &&
+          (store_implements?(:snapshots_group) || store_implements?(:fetch_snapshots_group))
       @can_load_snapshot = store_implements?(:load_snapshot)
-      @can_sample_snapshots = store_implements?(:should_take_snapshot?) &&
-                              (store_implements?(:push_snapshot) || MiniProfiler.snapshots_transporter?)
+      @can_sample_snapshots =
+        store_implements?(:should_take_snapshot?) &&
+          (store_implements?(:push_snapshot) || MiniProfiler.snapshots_transporter?)
       if @config.snapshot_every_n_requests > 0 && !@can_sample_snapshots
         warn "Rack::MiniProfiler: #{@storage.class} does not support snapshot sampling. Use MemoryStore or RedisStore."
       end
@@ -193,37 +196,41 @@ module Rack
       client_settings = ClientSettings.new(env, @storage, start)
 
       status = headers = body = nil
-      path         = env['PATH_INFO'].sub('//', '/')
+      path = env["PATH_INFO"].sub("//", "/")
 
       # Someone (e.g. Rails engine) could change the SCRIPT_NAME so we save it
-      env['RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME'] = ENV['PASSENGER_BASE_URI'] || env['SCRIPT_NAME']
+      env["RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME"] = ENV["PASSENGER_BASE_URI"] ||
+        env["SCRIPT_NAME"]
 
       report = live_report(env, path)
       # An explicit report takes precedence over all legacy substring matches.
       actions = report ? {} : env
-      skip_it = matches_action?('skip', actions) || (
-        @config.skip_paths &&
-        @config.skip_paths.any? do |p|
-          if p.instance_of?(String)
-            path.start_with?(p)
-          elsif p.instance_of?(Regexp)
-            p.match?(path)
-          end
-        end
-      )
+      skip_it =
+        matches_action?("skip", actions) ||
+          (
+            @config.skip_paths &&
+              @config.skip_paths.any? do |p|
+                if p.instance_of?(String)
+                  path.start_with?(p)
+                elsif p.instance_of?(Regexp)
+                  p.match?(path)
+                end
+              end
+          )
       if skip_it
         # preserve_cookie to ensure we don't deauthorize the request (delete the auth cookie) when loading assets
         return client_settings.handle_cookie(@app.call(env), preserve_cookie: true)
       end
 
       skip_it = (@config.pre_authorize_cb && !@config.pre_authorize_cb.call(env))
-      requests_page = path == '/rack-mini-profiler/requests'
+      requests_page = path == "/rack-mini-profiler/requests"
 
-      if skip_it || (
-        @config.authorization_required? &&
-        !(requests_page && MiniProfiler.request_authorized?) &&
-        !client_settings.has_valid_cookie?
-      )
+      if skip_it ||
+           (
+             @config.authorization_required? &&
+               !(requests_page && MiniProfiler.request_authorized?) &&
+               !client_settings.has_valid_cookie?
+           )
         if take_snapshot?(path)
           return client_settings.handle_cookie(take_snapshot(env, start))
         else
@@ -233,37 +240,38 @@ module Rack
 
       # handle all /mini-profiler requests here
       if path.start_with? @config.base_url_path
-        file_name = path.sub(@config.base_url_path, '')
+        file_name = path.sub(@config.base_url_path, "")
 
         case file_name
-        when 'settings'
+        when "settings"
           return serve_settings(env, client_settings)
-        when 'results'
+        when "results"
           return serve_results(env)
-        when 'snapshots'
+        when "snapshots"
           self.current = nil
           return serve_snapshot(env)
-        when 'flamegraphs'
+        when "flamegraphs"
           return serve_flamegraphs(env)
-        when 'flamegraph'
+        when "flamegraph"
           return serve_flamegraph(env)
-        when 'memory'
+        when "memory"
           return serve_memory(env)
         end
 
         # Asset requests never run application authorization; keep the cookie.
-        return client_settings.handle_cookie(serve_file(env, file_name: file_name), preserve_cookie: true)
+        return(
+          client_settings.handle_cookie(
+            serve_file(env, file_name: file_name),
+            preserve_cookie: true,
+          )
+        )
       end
 
       has_disable_cookie = client_settings.disable_profiling?
       # manual session disable / enable
-      if matches_action?('disable', actions) || has_disable_cookie
-        skip_it = true
-      end
+      skip_it = true if matches_action?("disable", actions) || has_disable_cookie
 
-      if matches_action?('enable', actions)
-        skip_it = false
-      end
+      skip_it = false if matches_action?("enable", actions)
 
       if skip_it || !config.enabled
         status, headers, body = @app.call(env)
@@ -284,18 +292,16 @@ module Rack
         return result
       end
 
-      if report == :async_memory
-        return profile_memory_async(env, client_settings, start)
-      end
+      return profile_memory_async(env, client_settings, start) if report == :async_memory
 
       # profile gc
-      if matches_action?('profile-gc', actions)
+      if matches_action?("profile-gc", actions)
         current.measure = false if current
         return serve_profile_gc(env, client_settings)
       end
 
       # profile memory
-      if matches_action?('profile-memory', actions)
+      if matches_action?("profile-memory", actions)
         return serve_profile_memory(env, client_settings)
       end
 
@@ -303,11 +309,11 @@ module Rack
 
       MiniProfiler.create_current(env, @config)
 
-      if matches_action?('normal-backtrace', actions)
+      if matches_action?("normal-backtrace", actions)
         client_settings.backtrace_level = ClientSettings::BACKTRACE_NORMAL
-      elsif matches_action?('no-backtrace', actions)
+      elsif matches_action?("no-backtrace", actions)
         client_settings.backtrace_level = ClientSettings::BACKTRACE_NONE
-      elsif matches_action?('full-backtrace', actions)
+      elsif matches_action?("full-backtrace", actions)
         client_settings.backtrace_level = ClientSettings::BACKTRACE_FULL
       end
 
@@ -316,35 +322,33 @@ module Rack
 
       flamegraph = nil
 
-      trace_exceptions = matches_action?('trace-exceptions', actions) && defined? TracePoint
+      trace_exceptions = matches_action?("trace-exceptions", actions) && defined?(TracePoint)
       status, headers, body, exceptions, trace = nil
 
       if trace_exceptions
         exceptions = []
-        trace      = TracePoint.new(:raise) do |tp|
-          exceptions << tp.raised_exception
-        end
+        trace = TracePoint.new(:raise) { |tp| exceptions << tp.raised_exception }
         trace.enable
       end
 
       begin
-
         # Strip all the caching headers so we don't get 304s back
         #  This solves a very annoying bug where rack mini profiler never shows up
         if config.disable_caching
-          env['HTTP_IF_MODIFIED_SINCE'] = ''
-          env['HTTP_IF_NONE_MATCH']     = ''
+          env["HTTP_IF_MODIFIED_SINCE"] = ""
+          env["HTTP_IF_NONE_MATCH"] = ""
         end
 
-        orig_accept_encoding = env['HTTP_ACCEPT_ENCODING']
+        orig_accept_encoding = env["HTTP_ACCEPT_ENCODING"]
         # Prevent response body from being compressed
-        env['HTTP_ACCEPT_ENCODING'] = 'identity' if config.suppress_encoding
+        env["HTTP_ACCEPT_ENCODING"] = "identity" if config.suppress_encoding
 
-        if matches_action?('flamegraph', actions) || matches_action?('async-flamegraph', actions) || actions['HTTP_REFERER'] =~ /pp=async-flamegraph/
+        if matches_action?("flamegraph", actions) || matches_action?("async-flamegraph", actions) ||
+             actions["HTTP_REFERER"] =~ /pp=async-flamegraph/
           if defined?(StackProf) && StackProf.respond_to?(:run)
             # do not sully our profile with mini profiler timings
             current.measure = false
-            match_data      = action_parameters(env)['flamegraph_sample_rate']
+            match_data = action_parameters(env)["flamegraph_sample_rate"]
 
             if match_data && !match_data[1].to_f.zero?
               sample_rate = match_data[1].to_f
@@ -352,40 +356,40 @@ module Rack
               sample_rate = config.flamegraph_sample_rate
             end
 
-            mode_match_data = action_parameters(env)['flamegraph_mode']
+            mode_match_data = action_parameters(env)["flamegraph_mode"]
 
-            if mode_match_data && [:cpu, :wall, :object, :custom].include?(mode_match_data.to_sym)
+            if mode_match_data && %i[cpu wall object custom].include?(mode_match_data.to_sym)
               mode = mode_match_data.to_sym
             else
               mode = config.flamegraph_mode
             end
 
-            ignore_gc_match_data = action_parameters(env)['flamegraph_ignore_gc']
+            ignore_gc_match_data = action_parameters(env)["flamegraph_ignore_gc"]
 
             if ignore_gc_match_data
-              ignore_gc = ignore_gc_match_data == 'true'
+              ignore_gc = ignore_gc_match_data == "true"
             else
               ignore_gc = config.flamegraph_ignore_gc
             end
 
-            flamegraph = StackProf.run(
-              mode: mode,
-              raw: true,
-              aggregate: false,
-              interval: (sample_rate * 1000).to_i,
-              ignore_gc: ignore_gc
-            ) do
-              status, headers, body = @app.call(env)
-            end
+            flamegraph =
+              StackProf.run(
+                mode: mode,
+                raw: true,
+                aggregate: false,
+                interval: (sample_rate * 1000).to_i,
+                ignore_gc: ignore_gc,
+              ) { status, headers, body = @app.call(env) }
           else
-            message = "Please install the stackprof gem and require it: add gem 'stackprof' to your Gemfile"
+            message =
+              "Please install the stackprof gem and require it: add gem 'stackprof' to your Gemfile"
             status, headers, body = @app.call(env)
             return client_settings.handle_cookie([status, headers, body]) if discard_profile?
 
             body.close if body.respond_to? :close
 
-            return client_settings.handle_cookie(
-              text_result(message, status: status, headers: headers)
+            return(
+              client_settings.handle_cookie(text_result(message, status: status, headers: headers))
             )
           end
         elsif requests_page
@@ -395,12 +399,10 @@ module Rack
         end
       ensure
         trace.disable if trace
-        env['HTTP_ACCEPT_ENCODING'] = orig_accept_encoding if config.suppress_encoding
+        env["HTTP_ACCEPT_ENCODING"] = orig_accept_encoding if config.suppress_encoding
       end
 
-      if report && report_passthrough?(env, status, headers, body)
-        return [status, headers, body]
-      end
+      return status, headers, body if report && report_passthrough?(env, status, headers, body)
 
       return client_settings.handle_cookie([status, headers, body]) if discard_profile?
 
@@ -419,7 +421,7 @@ module Rack
         body.close if body.respond_to? :close
 
         query_params = action_parameters(env)
-        trace_exceptions_filter = query_params['trace_exceptions_filter']
+        trace_exceptions_filter = query_params["trace_exceptions_filter"]
         if trace_exceptions_filter
           trace_exceptions_regex = Regexp.new(trace_exceptions_filter)
           exceptions.reject! { |ex| ex.class.name =~ trace_exceptions_regex }
@@ -450,8 +452,8 @@ module Rack
       if flamegraph && matches_action?("flamegraph", env)
         body.close if body.respond_to? :close
         # The in-page viewer needs only the sampled data, not a second HTML page.
-        if env['HTTP_ACCEPT'] == 'application/vnd.rack-mini-profiler+json'
-          headers = REPORT_HEADERS.merge(Rack::CONTENT_TYPE => 'application/json')
+        if env["HTTP_ACCEPT"] == "application/vnd.rack-mini-profiler+json"
+          headers = REPORT_HEADERS.merge(Rack::CONTENT_TYPE => "application/json")
           return client_settings.handle_cookie([200, headers, [JSON.generate(flamegraph)]])
         end
         return client_settings.handle_cookie(self.flamegraph(flamegraph, path, env))
@@ -468,12 +470,12 @@ module Rack
     end
 
     def matches_action?(action, env)
-      env['QUERY_STRING'] =~ /#{@config.profile_parameter}=#{action}/ ||
-        env['HTTP_X_RACK_MINI_PROFILER'] == action
+      env["QUERY_STRING"] =~ /#{@config.profile_parameter}=#{action}/ ||
+        env["HTTP_X_RACK_MINI_PROFILER"] == action
     end
 
     def action_parameters(env)
-      Rack::Utils.parse_nested_query(env['QUERY_STRING'])
+      Rack::Utils.parse_nested_query(env["QUERY_STRING"])
     end
 
     def inject_profiler(env, status, headers, body)
@@ -481,28 +483,30 @@ module Rack
       # Rack::ETag has already inserted some nonesense in the chain
       content_type = headers[Rack::CONTENT_TYPE]
 
-      headers['x-miniprofiler-original-cache-control'] = headers[Rack::CACHE_CONTROL] unless headers[Rack::CACHE_CONTROL].nil?
+      headers["x-miniprofiler-original-cache-control"] = headers[
+        Rack::CACHE_CONTROL
+      ] unless headers[Rack::CACHE_CONTROL].nil?
 
       if config.disable_caching
         headers.delete(Rack::ETAG)
-        headers.delete('date') || headers.delete('Date')
+        headers.delete("date") || headers.delete("Date")
         headers[Rack::CACHE_CONTROL] = "no-store, must-revalidate, private, max-age=0"
       end
 
       add_results_path(env, headers, current.page_struct[:id])
       if current.page_struct[:has_flamegraph]
-        add_path_header(headers, 'x-miniprofiler-flamegraph-path', flamegraph_path(env))
+        add_path_header(headers, "x-miniprofiler-flamegraph-path", flamegraph_path(env))
       elsif current.page_struct[:has_memory_report]
-        path = resource_path(env, 'memory', id: current.page_struct[:id])
-        add_path_header(headers, 'x-miniprofiler-memory-path', path)
+        path = resource_path(env, "memory", id: current.page_struct[:id])
+        add_path_header(headers, "x-miniprofiler-memory-path", path)
       end
 
       # Redirects and errors have stored profiles, but never get the badge.
       return if status >= 300
 
-      headers['x-miniprofiler-ids'] = ids_comma_separated(env) if headers.is_a?(Hash)
+      headers["x-miniprofiler-ids"] = ids_comma_separated(env) if headers.is_a?(Hash)
 
-      if current.inject_js && content_type =~ /text\/html/
+      if current.inject_js && content_type =~ %r{text/html}
         # Inserting bytes into an already transfer-encoded body would invalidate
         # chunk sizes. Leave enumeration and close to the server.
         return if headers.any? { |name, _| name.casecmp?(Rack::TRANSFER_ENCODING) }
@@ -511,22 +515,24 @@ module Rack
         fragments = String === body ? [body] : body
         chunks = []
         absolute_urls = false
-        tail = ''.b
+        tail = "".b
         fragments.each do |fragment|
           chunks << fragment
           # A <base> can redirect even root-relative URLs. Track a 5-byte ASCII
           # tail so tags split across tiny fragments are detected safely.
           unless absolute_urls
             bytes = fragment.b
-            absolute_urls = bytes.match?(/<base[\s\/>]/i) ||
-              (!tail.empty? && (tail + bytes.byteslice(0, 5)).match?(/<base[\s\/>]/i))
+            absolute_urls =
+              bytes.match?(%r{<base[\s/>]}i) ||
+                (!tail.empty? && (tail + bytes.byteslice(0, 5)).match?(%r{<base[\s/>]}i))
             window = bytes.bytesize >= 5 ? bytes : tail + bytes
             tail = window.byteslice([window.bytesize - 5, 0].max, 5)
           end
         end
         body.close if body.respond_to? :close
 
-        target_index = chunks.rindex { |chunk| chunk.rindex(/<\/body>/i) || chunk.rindex(/<\/html>/i) }
+        target_index =
+          chunks.rindex { |chunk| chunk.rindex(%r{</body>}i) || chunk.rindex(%r{</html>}i) }
         script = get_profile_script(env, headers, absolute_urls: absolute_urls) if target_index
         chunks.each_with_index do |fragment, index|
           response.write(index == target_index ? inject(fragment, script) : fragment)
@@ -539,7 +545,7 @@ module Rack
 
     def inject(fragment, script = nil)
       # find explicit or implicit body
-      index = fragment.rindex(/<\/body>/i) || fragment.rindex(/<\/html>/i)
+      index = fragment.rindex(%r{</body>}i) || fragment.rindex(%r{</html>}i)
       if index
         script ||= yield
         # if for whatever crazy reason we dont get a utf string,
@@ -549,9 +555,7 @@ module Rack
         end
 
         safe_script = script
-        if script.respond_to?(:html_safe)
-          safe_script = script.html_safe
-        end
+        safe_script = script.html_safe if script.respond_to?(:html_safe)
 
         fragment.insert(index, safe_script)
       else
@@ -565,9 +569,11 @@ module Rack
         body << "No exceptions raised"
       else
         body << "Exceptions: (#{exceptions.size} total)\n"
-        exceptions.group_by(&:class).each do |klass, exceptions_per_class|
-          body << "  #{klass.name} (#{exceptions_per_class.size})\n"
-        end
+        exceptions
+          .group_by(&:class)
+          .each do |klass, exceptions_per_class|
+            body << "  #{klass.name} (#{exceptions_per_class.size})\n"
+          end
 
         body << "\nBacktraces\n"
         exceptions.each_with_index do |e, i|
@@ -579,14 +585,10 @@ module Rack
 
     def dump_env(env)
       body = "Rack Environment\n---------------\n".dup
-      env.each do |k, v|
-        body << "#{k}: #{v}\n"
-      end
+      env.each { |k, v| body << "#{k}: #{v}\n" }
 
       body << "\n\nEnvironment\n---------------\n"
-      ENV.each do |k, v|
-        body << "#{k}: #{v}\n"
-      end
+      ENV.each { |k, v| body << "#{k}: #{v}\n" }
 
       body << "\n\nRuby Version\n---------------\n"
       body << "#{RUBY_VERSION} p#{RUBY_PATCHLEVEL}\n"
@@ -594,7 +596,11 @@ module Rack
       body << "\n\nInternals\n---------------\n"
       body << "Storage Provider #{config.storage_instance}\n"
       body << "User #{user(env)}\n"
-      body << config.storage_instance.diagnostics(user(env)) rescue "no diagnostics implemented for storage"
+      begin
+        body << config.storage_instance.diagnostics(user(env))
+      rescue StandardError
+        "no diagnostics implemented for storage"
+      end
 
       text_result(body)
     end
@@ -606,38 +612,36 @@ module Rack
     end
 
     def analyze_memory
-      require 'objspace'
+      require "objspace"
 
       utf8 = "utf-8"
 
       GC.start
 
-      trunc = lambda do |str|
-        str = str.length > 200 ? str : str[0..200]
+      trunc =
+        lambda do |str|
+          str = str.length > 200 ? str : str[0..200]
 
-        if str.encoding != Encoding::UTF_8
-          str = str.dup
-          str.force_encoding(utf8)
+          if str.encoding != Encoding::UTF_8
+            str = str.dup
+            str.force_encoding(utf8)
 
-          unless str.valid_encoding?
-            # work around bust string with a double conversion
-            str.encode!("utf-16", "utf-8", invalid: :replace)
-            str.encode!("utf-8", "utf-16")
+            unless str.valid_encoding?
+              # work around bust string with a double conversion
+              str.encode!("utf-16", "utf-8", invalid: :replace)
+              str.encode!("utf-8", "utf-16")
+            end
           end
-        end
 
-        str
-      end
+          str
+        end
 
       body = "ObjectSpace stats:\n\n".dup
 
       counts = ObjectSpace.count_objects
       total_strings = counts[:T_STRING]
 
-      body << counts
-        .sort { |a, b| b[1] <=> a[1] }
-        .map { |k, v| "#{k}: #{v}" }
-        .join("\n")
+      body << counts.sort { |a, b| b[1] <=> a[1] }.map { |k, v| "#{k}: #{v}" }.join("\n")
 
       strings = []
       string_counts = Hash.new(0)
@@ -652,9 +656,7 @@ module Rack
         string_counts[str] += 1
         strings << [trunc.call(str), str.length]
         sample_strings << [trunc.call(str), str.length] if i % sample_every == 0
-        if strings.length > max_size * 2
-          trim_strings(strings, max_size)
-        end
+        trim_strings(strings, max_size) if strings.length > max_size * 2
       end
 
       trim_strings(strings, max_size)
@@ -666,7 +668,9 @@ module Rack
       body << sample_strings.map { |s, len| "#{s[0..1000]}\n(len: #{len})\n\n" }.join("\n")
 
       body << "\n\n\n1000 Most common strings:\n\n"
-      body << string_counts.sort { |a, b| b[1] <=> a[1] }[0..max_size].map { |s, len| "#{trunc.call(s)}\n(x #{len})\n\n" }.join("\n")
+      body << string_counts.sort { |a, b| b[1] <=> a[1] }[0..max_size]
+        .map { |s, len| "#{trunc.call(s)}\n(x #{len})\n\n" }
+        .join("\n")
 
       text_result(body)
     end
@@ -674,7 +678,7 @@ module Rack
     def text_result(body, status: 200, headers: nil)
       headers = (headers || {}).merge(REPORT_HEADERS)
       headers.delete(Rack::CONTENT_LENGTH)
-      headers[Rack::CONTENT_TYPE] = 'text/plain; charset=utf-8'
+      headers[Rack::CONTENT_TYPE] = "text/plain; charset=utf-8"
       [status, headers, [body]]
     end
 
@@ -692,7 +696,7 @@ module Rack
     end
 
     def flamegraph_path(env)
-      resource_path(env, 'flamegraph', id: current.page_struct[:id])
+      resource_path(env, "flamegraph", id: current.page_struct[:id])
     end
 
     # cancels automatic injection of profile script for the current page
@@ -701,7 +705,7 @@ module Rack
     end
 
     def cache_control_value
-      86400
+      86_400
     end
 
     private
@@ -717,12 +721,14 @@ module Rack
       current.inject_js = false
       called = false
       response = nil
-      options = MemoryReport.options(env, async: true) if advanced_debugging_enabled? && MemoryReport.available?
+      options = MemoryReport.options(env, async: true) if advanced_debugging_enabled? &&
+        MemoryReport.available?
       if options
-        report = MemoryReport.capture(options, async: true, logger: config.logger) do
-          called = true
-          response = @app.call(env)
-        end
+        report =
+          MemoryReport.capture(options, async: true, logger: config.logger) do
+            called = true
+            response = @app.call(env)
+          end
       end
       # A full hijack can return nil. Only fall back if the block never ran.
       response = @app.call(env) unless called
@@ -730,7 +736,9 @@ module Rack
       return client_settings.handle_cookie(response) if !report || discard_profile?
 
       page = finish_page(env, response[0], start, notify: false)
-      text = MemoryReport.format(report, logger: config.logger) if TimerStruct::Page.owner(page[:user])
+      text = MemoryReport.format(report, logger: config.logger) if TimerStruct::Page.owner(
+        page[:user],
+      )
       if text
         page[:memory_report] = text
         page[:has_memory_report] = true
@@ -761,7 +769,7 @@ module Rack
 
     def requests_page_response
       # Script injection mutates the HTML in place, so copy the shared template.
-      [200, { Rack::CONTENT_TYPE => 'text/html' }, [blank_page_html.dup]]
+      [200, { Rack::CONTENT_TYPE => "text/html" }, [blank_page_html.dup]]
     end
 
     def save_and_inject(env, page, response)
@@ -791,13 +799,13 @@ module Rack
         add_results_path(env, result[1], id) if id
       else
         result = markdown_report(env, page, report, id)
-        result[1]['x-miniprofiler-agent-id'] = id if id
+        result[1]["x-miniprofiler-agent-id"] = id if id
       end
       result
     end
 
     def add_results_path(env, headers, id)
-      add_path_header(headers, 'x-miniprofiler-results-path', result_path(env, id))
+      add_path_header(headers, "x-miniprofiler-results-path", result_path(env, id))
     end
 
     def add_path_header(headers, name, path)
@@ -807,9 +815,7 @@ module Rack
     def rails_route_from_path(path, method)
       if defined?(Rails) && defined?(ActionController::RoutingError)
         hash = Rails.application.routes.recognize_path(path, method: method)
-        if hash && hash[:controller] && hash[:action]
-          "#{hash[:controller]}##{hash[:action]}"
-        end
+        "#{hash[:controller]}##{hash[:action]}" if hash && hash[:controller] && hash[:action]
       end
     rescue ActionController::RoutingError
       nil
@@ -822,8 +828,8 @@ module Rack
 
     def take_snapshot?(path)
       @can_sample_snapshots && @config.snapshot_every_n_requests > 0 &&
-      !path.start_with?(@config.base_url_path) &&
-      @storage.should_take_snapshot?(@config.snapshot_every_n_requests)
+        !path.start_with?(@config.base_url_path) &&
+        @storage.should_take_snapshot?(@config.snapshot_every_n_requests)
     end
 
     def take_snapshot(env, start)
@@ -834,7 +840,7 @@ module Rack
       if status >= 200 && status < 300
         page_struct = current.page_struct
         page_struct[:root].record_time(
-          (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000
+          (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000,
         )
         page_struct[:response_status] = status
         custom_fields = MiniProfiler.get_snapshot_custom_fields
@@ -842,14 +848,11 @@ module Rack
         if Rack::MiniProfiler.snapshots_transporter?
           Rack::MiniProfiler::SnapshotsTransporter.transport(page_struct)
         else
-          group_name = rails_route_from_path(page_struct[:request_path], page_struct[:request_method])
+          group_name =
+            rails_route_from_path(page_struct[:request_path], page_struct[:request_method])
           group_name ||= page_struct[:request_path]
           group_name = "#{page_struct[:request_method]} #{group_name}"
-          @storage.push_snapshot(
-            page_struct,
-            group_name,
-            @config
-          )
+          @storage.push_snapshot(page_struct, group_name, @config)
         end
       end
       self.current = nil

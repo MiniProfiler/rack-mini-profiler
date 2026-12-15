@@ -3,7 +3,6 @@
 module Rack
   class MiniProfiler
     module TimerStruct
-
       # TimerStruct::Page
       #   Root: TimerStruct::Request
       #     :has_many TimerStruct::Request children
@@ -47,14 +46,16 @@ module Rack
           private
 
           def storage_page?(hash)
-            return false unless Hash === hash && String === hash['id'] && Integer === hash['started_at'] &&
-              Hash === hash['custom_timing_stats'] && Hash === hash['root']
+            unless Hash === hash && String === hash["id"] && Integer === hash["started_at"] &&
+                     Hash === hash["custom_timing_stats"] && Hash === hash["root"]
+              return false
+            end
 
-            path = hash['request_path']
+            path = hash["request_path"]
             return false unless path.nil? || String === path
-            return false if path.nil? && hash['flamegraph']
+            return false if path.nil? && hash["flamegraph"]
 
-            duration = hash['root']['duration_milliseconds']
+            duration = hash["root"]["duration_milliseconds"]
             Integer === duration || (Float === duration && duration.finite?)
           end
 
@@ -67,7 +68,8 @@ module Rack
           def restore_attributes(hash)
             attrs = symbolize_keys(hash)
             attrs[:root] = restore_request(attrs[:root]) if Hash === attrs[:root]
-            attrs[:client_timings] = symbolize_keys(attrs[:client_timings]) if Hash === attrs[:client_timings]
+            attrs[:client_timings] = symbolize_keys(attrs[:client_timings]) if Hash ===
+              attrs[:client_timings]
             restore_timing_stats(attrs)
             attrs
           end
@@ -93,7 +95,9 @@ module Rack
 
           def restore_timing_stats(attrs)
             if Hash === attrs[:custom_timing_stats]
-              attrs[:custom_timing_stats] = attrs[:custom_timing_stats].transform_values { |stats| symbolize_keys(stats) }
+              attrs[:custom_timing_stats] = attrs[:custom_timing_stats].transform_values do |stats|
+                symbolize_keys(stats)
+              end
             end
           end
 
@@ -107,10 +111,10 @@ module Rack
         attr_reader :attributes
 
         def initialize(env)
-          timer_id     = MiniProfiler.generate_id
-          started_at   = (Time.now.to_f * 1000).to_i
-          started      = (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).to_i
-          machine_name = env_string(env, 'SERVER_NAME')
+          timer_id = MiniProfiler.generate_id
+          started_at = (Time.now.to_f * 1000).to_i
+          started = (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).to_i
+          machine_name = env_string(env, "SERVER_NAME")
           page_name = page_name(env)
           super(
             id: timer_id,
@@ -137,14 +141,17 @@ module Rack
             executed_scalars: 0,
             executed_non_queries: 0,
             custom_timing_names: [],
-            custom_timing_stats: {},
-            custom_fields: {},
+            custom_timing_stats: {
+            },
+            custom_fields: {
+            },
             has_flamegraph: false,
-            flamegraph: nil
+            flamegraph: nil,
           )
-          self[:request_method] = env_string(env, 'REQUEST_METHOD')
-          self[:request_path] = env_string(env, 'PATH_INFO')
-          name = "#{self[:request_method]} http://#{machine_name}:#{env_string(env, 'SERVER_PORT')}#{env_string(env, 'SCRIPT_NAME')}#{page_name}"
+          self[:request_method] = env_string(env, "REQUEST_METHOD")
+          self[:request_path] = env_string(env, "PATH_INFO")
+          name =
+            "#{self[:request_method]} http://#{machine_name}:#{env_string(env, "SERVER_PORT")}#{env_string(env, "SCRIPT_NAME")}#{page_name}"
           self[:root] = TimerStruct::Request.createRoot(name, self)
         end
 
@@ -153,8 +160,8 @@ module Rack
         end
 
         def page_name(env)
-          path = env_string(env, 'PATH_INFO')
-          query = env_string(env, 'QUERY_STRING')
+          path = env_string(env, "PATH_INFO")
+          query = env_string(env, "QUERY_STRING")
           query && query != "" ? "#{path}?#{query}" : path
         end
 
@@ -175,24 +182,26 @@ module Rack
           path = storage_string(self[:request_path].to_s)
           duration = storage_number(duration_ms) if Numeric === duration_ms
           {
-            id: self[:id], method: storage_string(self[:request_method].to_s),
-            path: path.empty? ? '/' : path, started_at: self[:started_at],
-            duration: duration || 0.0
+            id: self[:id],
+            method: storage_string(self[:request_method].to_s),
+            path: path.empty? ? "/" : path,
+            started_at: self[:started_at],
+            duration: duration || 0.0,
           }
         end
 
         def to_storage_json
           attrs = storage_value(@attributes, {}.compare_by_identity)
-          root = attrs['root']
-          root['duration_milliseconds'] = 0 unless Numeric === root['duration_milliseconds']
-          attrs['request_path'] = '' if attrs['flamegraph'] && attrs['request_path'].nil?
+          root = attrs["root"]
+          root["duration_milliseconds"] = 0 unless Numeric === root["duration_milliseconds"]
+          attrs["request_path"] = "" if attrs["flamegraph"] && attrs["request_path"].nil?
           # Never restore a scrubbed or stringified identity as a different owner.
-          attrs['user'] = nil unless Page.owner(self[:user])
+          attrs["user"] = nil unless Page.owner(self[:user])
           ::JSON.generate(attrs, max_nesting: STORAGE_MAX_NESTING)
         end
 
         def attributes_to_serialize
-          @attributes.keys - [:flamegraph, :memory_report]
+          @attributes.keys - %i[flamegraph memory_report]
         end
 
         def to_json(*a)
@@ -200,7 +209,7 @@ module Rack
         end
 
         def to_browser_json
-          require 'mini_profiler/n_plus_one_detector'
+          require "mini_profiler/n_plus_one_detector"
           generate_json(NPlusOneDetector.detect(self))
         end
 
@@ -210,9 +219,9 @@ module Rack
 
         def extra_json
           {
-            started_formatted: '/Date(%d)/' % @attributes[:started_at],
+            started_formatted: "/Date(%d)/" % @attributes[:started_at],
             duration_milliseconds: @attributes[:root][:duration_milliseconds],
-            custom_timing_names: @attributes[:custom_timing_stats].keys.sort
+            custom_timing_names: @attributes[:custom_timing_stats].keys.sort,
           }
         end
 
@@ -224,7 +233,10 @@ module Rack
           ::JSON.generate(data, max_nesting: STORAGE_MAX_NESTING)
         rescue ::JSON::GeneratorError
           # App-supplied strings (custom fields, SQL, step names) may still hold invalid bytes.
-          ::JSON.generate(storage_value(data, {}.compare_by_identity), max_nesting: STORAGE_MAX_NESTING)
+          ::JSON.generate(
+            storage_value(data, {}.compare_by_identity),
+            max_nesting: STORAGE_MAX_NESTING,
+          )
         end
 
         # Request-derived env strings can carry raw, invalid bytes from unauthenticated clients.

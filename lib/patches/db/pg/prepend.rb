@@ -1,26 +1,22 @@
 # frozen_string_literal: true
 
-require_relative 'async_tracking'
+require_relative "async_tracking"
 
 class PG::Result
   module MiniProfiler
     def values(*args, &blk)
       return super unless defined?(@miniprofiler_sql_id)
-      mp_report_sql do
-        super
-      end
+      mp_report_sql { super }
     end
 
     def each(*args, &blk)
       return super unless defined?(@miniprofiler_sql_id)
-      mp_report_sql do
-        super
-      end
+      mp_report_sql { super }
     end
 
     def mp_report_sql(&block)
-      start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result       = yield
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = yield
       elapsed_time = SqlPatches.elapsed_time(start)
       SqlPatches::PgAsyncTracking.report_reader_duration(self, elapsed_time)
       result
@@ -35,12 +31,15 @@ class PG::Connection
     def exec(*args, &blk)
       return super unless SqlPatches.should_measure?
 
-      start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result       = super
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = super
       elapsed_time = SqlPatches.elapsed_time(start)
-      record       = ::Rack::MiniProfiler.record_sql(
-        args[0], elapsed_time, ::Rack::MiniProfiler.binds_to_params(args[1])
-      )
+      record =
+        ::Rack::MiniProfiler.record_sql(
+          args[0],
+          elapsed_time,
+          ::Rack::MiniProfiler.binds_to_params(args[1]),
+        )
       result.instance_variable_set("@miniprofiler_sql_id", record) if result
 
       result
@@ -50,12 +49,15 @@ class PG::Connection
       def exec_params(*args, &blk)
         return super unless SqlPatches.should_measure?
 
-        start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        result       = super
+        start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        result = super
         elapsed_time = SqlPatches.elapsed_time(start)
-        record       = ::Rack::MiniProfiler.record_sql(
-          args[0], elapsed_time, ::Rack::MiniProfiler.binds_to_params(args[1])
-        )
+        record =
+          ::Rack::MiniProfiler.record_sql(
+            args[0],
+            elapsed_time,
+            ::Rack::MiniProfiler.binds_to_params(args[1]),
+          )
         result.instance_variable_set("@miniprofiler_sql_id", record) if result
 
         result
@@ -65,13 +67,16 @@ class PG::Connection
     def exec_prepared(*args, &blk)
       return super unless SqlPatches.should_measure?
 
-      start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result       = super
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = super
       elapsed_time = SqlPatches.elapsed_time(start)
-      mapped       = SqlPatches::PgAsyncTracking.mapped_sql(self, args[0])
-      record       = ::Rack::MiniProfiler.record_sql(
-        mapped, elapsed_time, ::Rack::MiniProfiler.binds_to_params(args[1])
-      )
+      mapped = SqlPatches::PgAsyncTracking.mapped_sql(self, args[0])
+      record =
+        ::Rack::MiniProfiler.record_sql(
+          mapped,
+          elapsed_time,
+          ::Rack::MiniProfiler.binds_to_params(args[1]),
+        )
       result.instance_variable_set("@miniprofiler_sql_id", record) if result
 
       result
@@ -80,12 +85,15 @@ class PG::Connection
     def async_exec(*args, &blk)
       return super unless SqlPatches.should_measure?
 
-      start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result       = super
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = super
       elapsed_time = SqlPatches.elapsed_time(start)
-      record       = ::Rack::MiniProfiler.record_sql(
-        args[0], elapsed_time, ::Rack::MiniProfiler.binds_to_params(args[1])
-      )
+      record =
+        ::Rack::MiniProfiler.record_sql(
+          args[0],
+          elapsed_time,
+          ::Rack::MiniProfiler.binds_to_params(args[1]),
+        )
       result.instance_variable_set("@miniprofiler_sql_id", record) if result
 
       result

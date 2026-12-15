@@ -2,8 +2,9 @@
 
 # More info at https://github.com/guard/guard#readme
 
-directories %w(lib spec) \
-  .select { |d| Dir.exist?(d) ? d : UI.warning("Directory #{d} does not exist") }
+directories %w[lib spec].select { |d|
+              Dir.exist?(d) ? d : UI.warning("Directory #{d} does not exist")
+            }
 
 ## Note: if you are using the `directories` clause above and you are not
 ## watching the project directory ('.'), then you will want to move
@@ -23,8 +24,8 @@ directories %w(lib spec) \
 #                          installed the spring binstubs per the docs)
 #  * zeus: 'zeus rspec' (requires the server to be started separetly)
 #  * 'just' rspec: 'rspec'
-guard :rspec, cmd: 'bundle exec rspec', failed_mode: :focus do
+guard :rspec, cmd: "bundle exec rspec", failed_mode: :focus do
   watch(%r{^spec/.+_spec\.rb$})
-  watch(%r{^lib/mini_profiler/(.+)\.rb$})     { |m| "spec/lib/#{m[1]}_spec.rb" }
-  watch('spec/spec_helper.rb')  { "spec" }
+  watch(%r{^lib/mini_profiler/(.+)\.rb$}) { |m| "spec/lib/#{m[1]}_spec.rb" }
+  watch("spec/spec_helper.rb") { "spec" }
 end

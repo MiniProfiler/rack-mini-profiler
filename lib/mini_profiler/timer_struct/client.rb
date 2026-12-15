@@ -3,10 +3,8 @@
 module Rack
   class MiniProfiler
     module TimerStruct
-
       # This class holds the client timings
       class Client < TimerStruct::Base
-
         def initialize(env = {})
           super
         end
@@ -22,14 +20,14 @@ module Rack
         def self.init_from_form_data(env, page_struct)
           timings = []
           clientTimes, clientPerf, baseTime = nil
-          form = env['rack.request.form_hash']
+          form = env["rack.request.form_hash"]
 
-          clientPerf  = form['clientPerformance']           if form
-          clientTimes = clientPerf['timing']                if clientPerf
-          baseTime    = clientTimes['navigationStart'].to_i if clientTimes
+          clientPerf = form["clientPerformance"] if form
+          clientTimes = clientPerf["timing"] if clientPerf
+          baseTime = clientTimes["navigationStart"].to_i if clientTimes
           return unless clientTimes && baseTime
 
-          probes     = form['clientProbes']
+          probes = form["clientProbes"]
           translated = {}
           if probes && !["null", ""].include?(probes)
             probes.each do |id, val|
@@ -49,22 +47,32 @@ module Rack
             timings.push(h)
           end
 
-          clientTimes.keys.find_all { |k| k =~ /Start$/ }.each do |k|
-            start    = clientTimes[k].to_i - baseTime
-            finish   = clientTimes[k.sub(/Start$/, "End")].to_i - baseTime
-            duration = 0
-            duration = finish - start if finish > start
-            name     = k.sub(/Start$/, "").split(/(?=[A-Z])/).map { |s| s.capitalize }.join(' ')
-            timings.push("Name" => name, "Start" => start, "Duration" => duration) if start >= 0
-          end
+          clientTimes
+            .keys
+            .find_all { |k| k =~ /Start$/ }
+            .each do |k|
+              start = clientTimes[k].to_i - baseTime
+              finish = clientTimes[k.sub(/Start$/, "End")].to_i - baseTime
+              duration = 0
+              duration = finish - start if finish > start
+              name = k.sub(/Start$/, "").split(/(?=[A-Z])/).map { |s| s.capitalize }.join(" ")
+              timings.push("Name" => name, "Start" => start, "Duration" => duration) if start >= 0
+            end
 
-          clientTimes.keys.find_all { |k| !(k =~ /(End|Start)$/) }.each do |k|
-            timings.push("Name" => k, "Start" => clientTimes[k].to_i - baseTime, "Duration" => -1)
-          end
+          clientTimes
+            .keys
+            .find_all { |k| !(k =~ /(End|Start)$/) }
+            .each do |k|
+              timings.push("Name" => k, "Start" => clientTimes[k].to_i - baseTime, "Duration" => -1)
+            end
 
           TimerStruct::Client.new.tap do |rval|
-            rval[:redirect_count] = env['rack.request.form_hash']['clientPerformance']['navigation']['redirect_count']
-            rval[:timings]        = timings
+            rval[:redirect_count] = env["rack.request.form_hash"]["clientPerformance"][
+              "navigation"
+            ][
+              "redirect_count"
+            ]
+            rval[:timings] = timings
           end
         end
       end

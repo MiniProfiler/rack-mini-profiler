@@ -1,36 +1,38 @@
 # frozen_string_literal: true
 
-require 'uri'
-require 'mini_profiler/memory_report'
+require "uri"
+require "mini_profiler/memory_report"
 
 module Rack
   class MiniProfiler
     module Actions
       # The in-page viewer must distinguish reports from ordinary app responses
       # when a request is skipped, discarded or no longer authorized.
-      REPORT_HEADERS = { 'x-miniprofiler-report' => '1', Rack::CACHE_CONTROL => 'no-store' }.freeze
+      REPORT_HEADERS = { "x-miniprofiler-report" => "1", Rack::CACHE_CONTROL => "no-store" }.freeze
 
       def serve_settings(env, client_settings)
         request = Rack::Request.new(env)
-        headers = { Rack::CACHE_CONTROL => 'no-store' }
+        headers = { Rack::CACHE_CONTROL => "no-store" }
         if request.post?
-          return [403, headers, []] unless env['HTTP_X_REQUESTED_WITH'] == 'XMLHttpRequest'
-          return [415, headers, []] unless request.media_type == 'application/x-www-form-urlencoded'
-          return [400, headers, []] unless update_setting(request, client_settings)
+          return 403, headers, [] unless env["HTTP_X_REQUESTED_WITH"] == "XMLHttpRequest"
+          return 415, headers, [] unless request.media_type == "application/x-www-form-urlencoded"
+          return 400, headers, [] unless update_setting(request, client_settings)
         elsif !request.get?
-          return [405, headers.merge('allow' => 'GET, POST'), []]
+          return 405, headers.merge("allow" => "GET, POST"), []
         end
 
         data = {
           globallyEnabled: !!config.enabled,
           enabled: !!config.enabled && !client_settings.disable_profiling?,
-          backtrace: ClientSettings::BACKTRACE_LEVELS.key(client_settings.effective_backtrace_level) || :normal,
+          backtrace:
+            ClientSettings::BACKTRACE_LEVELS.key(client_settings.effective_backtrace_level) ||
+              :normal,
           advanced: !!advanced_debugging_enabled?,
           parameter: config.profile_parameter,
-          scriptName: safe_script_name(env)
+          scriptName: safe_script_name(env),
         }
         data[:commands] = help_commands if request.get?
-        headers[Rack::CONTENT_TYPE] = 'application/json'
+        headers[Rack::CONTENT_TYPE] = "application/json"
         client_settings.write!(headers, preserve_auth: true) if request.post?
         [200, headers, [data.to_json]]
       end
@@ -44,9 +46,9 @@ module Rack
         return false unless pairs.size == 1
 
         key, value = pairs.first
-        if key == 'enabled' && %w[true false].include?(value)
-          client_settings.disable_profiling = value == 'false'
-        elsif key == 'backtrace' && %w[none normal full].include?(value)
+        if key == "enabled" && %w[true false].include?(value)
+          client_settings.disable_profiling = value == "false"
+        elsif key == "backtrace" && %w[none normal full].include?(value)
           client_settings.backtrace_level = ClientSettings::BACKTRACE_LEVELS.fetch(value.to_sym)
         else
           return false
@@ -54,33 +56,27 @@ module Rack
         true
       end
 
-      SNAPSHOTS_UNAVAILABLE = 'This storage backend does not support snapshots. Use MemoryStore or RedisStore.'
+      SNAPSHOTS_UNAVAILABLE =
+        "This storage backend does not support snapshots. Use MemoryStore or RedisStore."
 
       def serve_snapshot(env)
         return text_result(SNAPSHOTS_UNAVAILABLE, status: 404) unless @can_list_snapshots
 
         status = 200
-        headers = { 'content-type' => 'text/html' }
-        qp = Rack::Utils.parse_nested_query(env['QUERY_STRING'])
+        headers = { "content-type" => "text/html" }
+        qp = Rack::Utils.parse_nested_query(env["QUERY_STRING"])
         if group_name = qp["group_name"]
           list = @storage.snapshots_group(group_name)
-          list.each do |snapshot|
-            snapshot[:url] = url_for_snapshot(snapshot[:id], group_name, env)
-          end
-          data = {
-            group_name: group_name,
-            list: list
-          }
+          list.each { |snapshot| snapshot[:url] = url_for_snapshot(snapshot[:id], group_name, env) }
+          data = { group_name: group_name, list: list }
         else
           list = @storage.snapshots_overview
-          list.each do |group|
-            group[:url] = url_for_snapshots_group(group[:name], env)
-          end
+          list.each { |group| group[:url] = url_for_snapshots_group(group[:name], env) }
           data = {
             page: "overview",
             list: list,
             snapshot_every_n_requests: config.snapshot_every_n_requests,
-            transporting: MiniProfiler.snapshots_transporter?
+            transporting: MiniProfiler.snapshots_transporter?,
           }
         end
         data_html = <<~HTML
@@ -110,100 +106,115 @@ module Rack
 
       def serve_file(env, file_name:)
         resources_env = env.dup
-        resources_env['PATH_INFO'] = file_name
+        resources_env["PATH_INFO"] = file_name
 
-        rack_file = Rack::Files.new(resources_root, 'cache-control' => "max-age=#{cache_control_value}")
+        rack_file =
+          Rack::Files.new(resources_root, "cache-control" => "max-age=#{cache_control_value}")
 
         rack_file.call(resources_env)
       end
 
       LIVE_REPORT_ACTIONS = %w[agent results async-profile-memory].freeze
       AGENT_DETAILS = %w[summary default high].freeze
-      AGENT_HEADERS = { Rack::CACHE_CONTROL => 'no-store', 'x-content-type-options' => 'nosniff' }.freeze
+      AGENT_HEADERS = {
+        Rack::CACHE_CONTROL => "no-store",
+        "x-content-type-options" => "nosniff",
+      }.freeze
 
       # Keep duplicates visible and reject invalid escapes/UTF-8 rather than scrubbing them.
       def report_query(query)
         params = Hash.new { |hash, key| hash[key] = [] }
-        query.split('&').each do |pair|
-          key, _, value = pair.partition('=')
-          key = URI.decode_www_form_component(key)
-          value = URI.decode_www_form_component(value)
-          return nil unless key.valid_encoding? && value.valid_encoding?
-          params[key] << value
-        end
+        query
+          .split("&")
+          .each do |pair|
+            key, _, value = pair.partition("=")
+            key = URI.decode_www_form_component(key)
+            value = URI.decode_www_form_component(value)
+            return nil unless key.valid_encoding? && value.valid_encoding?
+            params[key] << value
+          end
         params
       rescue ArgumentError
         nil
       end
 
       def live_report(env, path)
-        header = env['HTTP_X_RACK_MINI_PROFILER']
-        query = env['QUERY_STRING'].to_s
+        header = env["HTTP_X_RACK_MINI_PROFILER"]
+        query = env["QUERY_STRING"].to_s
         return if header && !LIVE_REPORT_ACTIONS.include?(header)
         # Only decode possible matches, including percent-encoded values.
-        return unless header || query.match?(/=(?:agent|results|async-profile-memory|[a-z-]{0,19}%)/)
-        return if env['REQUEST_METHOD'] == 'HEAD' || path.start_with?(config.base_url_path) || path == '/rack-mini-profiler/requests'
+        unless header || query.match?(/=(?:agent|results|async-profile-memory|[a-z-]{0,19}%)/)
+          return
+        end
+        if env["REQUEST_METHOD"] == "HEAD" || path.start_with?(config.base_url_path) ||
+             path == "/rack-mini-profiler/requests"
+          return
+        end
 
         params = report_query(query)
         return unless params
         actions = params[config.profile_parameter.to_s]
         action = header || actions.first
         return unless actions.empty? || actions == [action]
-        return :results if action == 'results'
-        return :async_memory if action == 'async-profile-memory'
-        return unless action == 'agent'
+        return :results if action == "results"
+        return :async_memory if action == "async-profile-memory"
+        return unless action == "agent"
 
-        details = params['agent_detail']
-        detail = env['HTTP_X_RACK_MINI_PROFILER_DETAIL'] || (details.first if details.size == 1)
-        AGENT_DETAILS.include?(detail) ? detail : 'default'
+        details = params["agent_detail"]
+        detail = env["HTTP_X_RACK_MINI_PROFILER_DETAIL"] || (details.first if details.size == 1)
+        AGENT_DETAILS.include?(detail) ? detail : "default"
       end
 
       def report_passthrough?(env, status, headers, body)
-        status.to_i == 101 || env['rack.hijack_io'] ||
+        status.to_i == 101 || env["rack.hijack_io"] ||
           (body.respond_to?(:call) && !body.respond_to?(:each)) ||
-          headers.keys.any? { |key| key.casecmp?('upgrade') || key.casecmp?('rack.hijack') }
+          headers.keys.any? { |key| key.casecmp?("upgrade") || key.casecmp?("rack.hijack") }
       end
 
       def serve_results(env)
         request = Rack::Request.new(env)
-        query = env['QUERY_STRING'].to_s
+        query = env["QUERY_STRING"].to_s
         unless request.get?
-          has_format = query.split('&').any? { |pair| CGI.unescape(pair.partition('=').first) == 'format' }
+          has_format =
+            query.split("&").any? { |pair| CGI.unescape(pair.partition("=").first) == "format" }
           return browser_results(request, env) unless has_format
 
           error = agent_error(405)
-          error[1]['allow'] = 'GET'
+          error[1]["allow"] = "GET"
           error[2] = [] if request.head?
           return error
         end
 
         params = report_query(query)
         return agent_error(400) unless params
-        if params.key?('format')
-          formats = params['format']
+        if params.key?("format")
+          formats = params["format"]
           return agent_error(400) unless formats.size == 1 && %w[md json].include?(formats.first)
           return read_agent_result(env, params, formats.first)
         end
 
         result =
-          case env['HTTP_ACCEPT'].to_s.strip.downcase
-          when 'text/markdown' then read_agent_result(env, params, 'md')
-          when 'application/json' then read_agent_result(env, params, 'json')
-          else browser_results(request, env)
+          case env["HTTP_ACCEPT"].to_s.strip.downcase
+          when "text/markdown"
+            read_agent_result(env, params, "md")
+          when "application/json"
+            read_agent_result(env, params, "json")
+          else
+            browser_results(request, env)
           end
-        result[1]['vary'] = 'Accept'
+        result[1]["vary"] = "Accept"
         result
       end
 
       def read_agent_result(env, params, format)
-        ids = params['id']
-        groups = params['group']
+        ids = params["id"]
+        groups = params["group"]
         return agent_error(400) unless ids.size == 1 && ids.first.match?(/\A[A-Za-z0-9_-]{1,128}\z/)
-        return agent_error(400) if groups.size > 1 || groups.first == ''
+        return agent_error(400) if groups.size > 1 || groups.first == ""
 
-        if format == 'md'
-          details = params['detail']
-          detail = details.first || 'default'
+        if format == "md"
+          details = params["detail"]
+          detail = details.first || "default"
           return agent_error(400) if details.size > 1 || !AGENT_DETAILS.include?(detail)
         end
 
@@ -218,9 +229,9 @@ module Rack
           return agent_error(503)
         end
         return agent_error(404) unless page
-        return markdown_report(env, page, detail, id, group) if format == 'md'
+        return markdown_report(env, page, detail, id, group) if format == "md"
 
-        [200, AGENT_HEADERS.merge(Rack::CONTENT_TYPE => 'application/json'), [page.to_json]]
+        [200, AGENT_HEADERS.merge(Rack::CONTENT_TYPE => "application/json"), [page.to_json]]
       end
 
       def resource_path(env, endpoint, query)
@@ -236,25 +247,25 @@ module Rack
       def result_path(env, id, group = nil, format = nil)
         query = { id: id }
         query[:format] = format if format
-        query[:detail] = 'high' if format == 'md'
+        query[:detail] = "high" if format == "md"
         query[:group] = group if group
-        resource_path(env, 'results', query)
+        resource_path(env, "results", query)
       end
 
       def html_report(env, page)
         headers = AGENT_HEADERS.merge(REPORT_HEADERS)
-        headers[Rack::CONTENT_TYPE] = 'text/html; charset=utf-8'
+        headers[Rack::CONTENT_TYPE] = "text/html; charset=utf-8"
         [200, headers, [generate_html(page, env, page.to_browser_json)]]
       end
 
       def markdown_report(env, page, detail, id, group = nil)
-        require 'mini_profiler/agent/report'
-        more = result_path(env, id, group, 'md') if id && detail != 'high'
+        require "mini_profiler/agent/report"
+        more = result_path(env, id, group, "md") if id && detail != "high"
         report = Agent::Report.new(page, detail: detail, more: more)
         limit = config.agent_high_max_bytes
         body = report.body(max_bytes: limit)
         unless body
-          url = result_path(env, id, group, 'json') if id
+          url = result_path(env, id, group, "json") if id
           message = "Report exceeds #{limit} bytes."
           message += " Saved ID: #{id}." if id
           message += " Download #{url} to disk." if url && url.bytesize <= 2048
@@ -262,18 +273,22 @@ module Rack
         end
 
         headers = AGENT_HEADERS.merge(REPORT_HEADERS)
-        headers[Rack::CONTENT_TYPE] = 'text/markdown; charset=utf-8'
+        headers[Rack::CONTENT_TYPE] = "text/markdown; charset=utf-8"
         [200, headers, body]
       end
 
       def agent_error(status, message = Rack::Utils::HTTP_STATUS_CODES.fetch(status))
-        headers = AGENT_HEADERS.merge(Rack::CONTENT_TYPE => 'text/plain; charset=utf-8', 'x-miniprofiler-report' => 'error')
+        headers =
+          AGENT_HEADERS.merge(
+            Rack::CONTENT_TYPE => "text/plain; charset=utf-8",
+            "x-miniprofiler-report" => "error",
+          )
         [status, headers, [message]]
       end
 
       def browser_results(request, env)
-        id          = request.params['id']
-        group_name  = request.params['group']
+        id = request.params["id"]
+        group_name = request.params["group"]
         is_snapshot = group_name && group_name.size > 0
         if is_snapshot
           return text_result(SNAPSHOTS_UNAVAILABLE, status: 404) unless @can_load_snapshot
@@ -283,18 +298,18 @@ module Rack
         end
         if !page_struct && is_snapshot
           id = ERB::Util.html_escape(id)
-          return [404, {}, ["Snapshot with id '#{id}' not found"]]
+          return 404, {}, ["Snapshot with id '#{id}' not found"]
         elsif !page_struct
           @storage.set_viewed(user(env), id)
-          id        = ERB::Util.html_escape(id)
+          id = ERB::Util.html_escape(id)
           user_info = ERB::Util.html_escape(user(env))
-          return [404, {}, ["Request not found: #{id} - user #{user_info}"]]
+          return 404, {}, ["Request not found: #{id} - user #{user_info}"]
         end
         # Shared links can be read by anyone with the ID, but only the profile's
         # owner may attach client timings and mark it viewed.
         if !page_struct[:has_user_viewed] && !is_snapshot &&
-            TimerStruct::Page.owner(user(env)) == TimerStruct::Page.owner(page_struct[:user])
-          page_struct[:client_timings]  = TimerStruct::Client.init_from_form_data(env, page_struct)
+             TimerStruct::Page.owner(user(env)) == TimerStruct::Page.owner(page_struct[:user])
+          page_struct[:client_timings] = TimerStruct::Client.init_from_form_data(env, page_struct)
           page_struct[:has_user_viewed] = true
           @storage.save(page_struct)
           @storage.set_viewed(user(env), id)
@@ -302,49 +317,59 @@ module Rack
 
         result_json = page_struct.to_browser_json
         if request.xhr?
-          [200, { 'content-type' => 'application/json' }, [result_json]]
+          [200, { "content-type" => "application/json" }, [result_json]]
         else
           # Otherwise give the HTML back
           html = generate_html(page_struct, env, result_json)
-          [200, { 'content-type' => 'text/html' }, [html]]
+          [200, { "content-type" => "text/html" }, [html]]
         end
       end
 
       def serve_flamegraphs(env)
         headers = AGENT_HEADERS.dup
-        return [405, headers.merge('allow' => 'GET'), []] unless env['REQUEST_METHOD'] == 'GET'
-        return text_result('This storage backend does not support flamegraph history.', status: 404, headers: headers) unless @can_list_flamegraphs
+        return 405, headers.merge("allow" => "GET"), [] unless env["REQUEST_METHOD"] == "GET"
+        unless @can_list_flamegraphs
+          return(
+            text_result(
+              "This storage backend does not support flamegraph history.",
+              status: 404,
+              headers: headers,
+            )
+          )
+        end
 
-        params = report_query(env['QUERY_STRING'].to_s)
-        return text_result('Invalid search query.', status: 400, headers: headers) unless params && params['q'].size <= 1
+        params = report_query(env["QUERY_STRING"].to_s)
+        unless params && params["q"].size <= 1
+          return text_result("Invalid search query.", status: 400, headers: headers)
+        end
 
-        query = params['q'].first.to_s.strip
+        query = params["q"].first.to_s.strip
         owner = TimerStruct::Page.owner(user(env))
         begin
           rows = owner ? @storage.flamegraphs(owner) : []
         rescue => e
           config.storage_failure&.call(e)
-          return text_result('Flamegraph history unavailable.', status: 503, headers: headers)
+          return text_result("Flamegraph history unavailable.", status: 503, headers: headers)
         end
         needle = query.downcase
         rows = rows.select { |row| row[:path].downcase.include?(needle) } unless needle.empty?
-        headers[Rack::CONTENT_TYPE] = 'text/html; charset=utf-8'
+        headers[Rack::CONTENT_TYPE] = "text/html; charset=utf-8"
         [200, headers, [flamegraph_history(env, headers, rows, query)]]
       end
 
       def serve_flamegraph(env)
-        request     = Rack::Request.new(env)
-        id          = request.params['id']
+        request = Rack::Request.new(env)
+        id = request.params["id"]
         page_struct = @storage.load(id)
 
         if !page_struct
-          id        = ERB::Util.html_escape(id)
+          id = ERB::Util.html_escape(id)
           user_info = ERB::Util.html_escape(user(env))
-          return [404, {}, ["Request not found: #{id} - user #{user_info}"]]
+          return 404, {}, ["Request not found: #{id} - user #{user_info}"]
         end
 
         if !page_struct[:flamegraph]
-          return [404, {}, ["No flamegraph available for #{ERB::Util.html_escape(id)}"]]
+          return 404, {}, ["No flamegraph available for #{ERB::Util.html_escape(id)}"]
         end
 
         self.flamegraph(page_struct[:flamegraph], page_struct[:request_path], env)
@@ -354,7 +379,12 @@ module Rack
         return tool_disabled_message(client_settings) if !advanced_debugging_enabled?
 
         discarded = false
-        response = Rack::MiniProfiler::GCProfiler.new.profile_gc(@app, env, discard: -> { discarded = discard_profile? })
+        response =
+          Rack::MiniProfiler::GCProfiler.new.profile_gc(
+            @app,
+            env,
+            discard: -> { discarded = discard_profile? },
+          )
         return client_settings.handle_cookie(response) if discarded
 
         status, headers, body = response
@@ -364,15 +394,19 @@ module Rack
       def serve_memory(env)
         request = Rack::Request.new(env)
         unless request.get?
-          return memory_error(405, headers: { 'allow' => 'GET' }, body: request.head? ? [] : nil)
+          return memory_error(405, headers: { "allow" => "GET" }, body: request.head? ? [] : nil)
         end
-        return memory_error(403, Rack::MiniProfiler.advanced_tools_message) unless advanced_debugging_enabled?
+        unless advanced_debugging_enabled?
+          return memory_error(403, Rack::MiniProfiler.advanced_tools_message)
+        end
 
-        params = report_query(env['QUERY_STRING'].to_s)
+        params = report_query(env["QUERY_STRING"].to_s)
         return memory_error(400) unless params
 
-        ids = params['id']
-        return memory_error(400) unless ids.size == 1 && ids.first.match?(/\A[A-Za-z0-9_-]{1,128}\z/)
+        ids = params["id"]
+        unless ids.size == 1 && ids.first.match?(/\A[A-Za-z0-9_-]{1,128}\z/)
+          return memory_error(400)
+        end
 
         owner = TimerStruct::Page.owner(user(env))
         return memory_error(404) unless owner
@@ -388,41 +422,45 @@ module Rack
         report = page[:memory_report]
         return memory_error(404) unless MemoryReport.valid?(report)
 
-        [200, AGENT_HEADERS.merge(Rack::CONTENT_TYPE => 'text/plain; charset=utf-8'), [report]]
+        [200, AGENT_HEADERS.merge(Rack::CONTENT_TYPE => "text/plain; charset=utf-8"), [report]]
       end
 
       def serve_profile_memory(env, client_settings)
         return tool_disabled_message(client_settings) if !advanced_debugging_enabled?
 
         unless MemoryReport.available?
-          message = "Please install the memory_profiler gem and require it: add gem 'memory_profiler' to your Gemfile"
+          message =
+            "Please install the memory_profiler gem and require it: add gem 'memory_profiler' to your Gemfile"
           status, headers, body = @app.call(env)
           return client_settings.handle_cookie([status, headers, body]) if discard_profile?
 
           body.close if body.respond_to? :close
-          return client_settings.handle_cookie(
-            text_result(message, status: 500, headers: headers)
-          )
+          return client_settings.handle_cookie(text_result(message, status: 500, headers: headers))
         end
 
         options = MemoryReport.options(env)
         unless options
-          return client_settings.handle_cookie(text_result('Invalid memory_profiler options.', status: 400))
+          return(
+            client_settings.handle_cookie(
+              text_result("Invalid memory_profiler options.", status: 400),
+            )
+          )
         end
 
         unauthorized_response = nil
         begin
-          report = MemoryReport.capture(options) do
-            status, headers, body = @app.call(env)
+          report =
+            MemoryReport.capture(options) do
+              status, headers, body = @app.call(env)
 
-            # The app decides authorization while handling the request.
-            if discard_profile?
-              unauthorized_response = [status, headers, body]
-            else
-              # Close inside the capture so request cleanup isn't reported as retained.
-              body.close if body.respond_to?(:close)
+              # The app decides authorization while handling the request.
+              if discard_profile?
+                unauthorized_response = [status, headers, body]
+              else
+                # Close inside the capture so request cleanup isn't reported as retained.
+                body.close if body.respond_to?(:close)
+              end
             end
-          end
         rescue StandardError
           # Report collection failed; an unauthorized request still gets its response.
           raise unless unauthorized_response
@@ -431,7 +469,11 @@ module Rack
         return client_settings.handle_cookie(unauthorized_response) if unauthorized_response
 
         unless report
-          return client_settings.handle_cookie(text_result('Memory profiling is already in progress in this process.', status: 503))
+          return(
+            client_settings.handle_cookie(
+              text_result("Memory profiling is already in progress in this process.", status: 503),
+            )
+          )
         end
 
         result = StringIO.new
@@ -441,8 +483,13 @@ module Rack
 
       private
 
-      def memory_error(status, message = Rack::Utils::HTTP_STATUS_CODES.fetch(status), headers: nil, body: nil)
-        response_headers = AGENT_HEADERS.merge(Rack::CONTENT_TYPE => 'text/plain; charset=utf-8')
+      def memory_error(
+        status,
+        message = Rack::Utils::HTTP_STATUS_CODES.fetch(status),
+        headers: nil,
+        body: nil
+      )
+        response_headers = AGENT_HEADERS.merge(Rack::CONTENT_TYPE => "text/plain; charset=utf-8")
         response_headers.merge!(headers) if headers
         [status, response_headers, body || [message]]
       end

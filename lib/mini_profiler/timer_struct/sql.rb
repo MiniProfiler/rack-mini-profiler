@@ -1,25 +1,34 @@
 # frozen_string_literal: true
 
-require 'erb'
+require "erb"
 
 module Rack
   class MiniProfiler
-
     # Timing system for a SQL query
     module TimerStruct
       class Sql < TimerStruct::Base
         attr_accessor :parent
 
-        def initialize(query, duration_ms, page, parent, params = nil, skip_backtrace = false, full_backtrace = false, cached = false)
-
+        def initialize(
+          query,
+          duration_ms,
+          page,
+          parent,
+          params = nil,
+          skip_backtrace = false,
+          full_backtrace = false,
+          cached = false
+        )
           stack_trace = nil
           unless skip_backtrace || duration_ms < Rack::MiniProfiler.config.backtrace_threshold_ms
             stack_trace = format_backtrace(Kernel.caller, full_backtrace)
           end
 
-          @parent      = parent
-          @page        = page
-          start_millis = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).to_i - page[:started]) - duration_ms
+          @parent = parent
+          @page = page
+          start_millis =
+            ((Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).to_i - page[:started]) -
+              duration_ms
           super(
             execute_type: 3, # TODO
             formatted_command_string: query ? ERB::Util.html_escape(query) : nil,
@@ -32,7 +41,7 @@ module Rack
             class_name: nil,
             parent_timing_id: nil,
             cached: cached,
-            is_duplicate: false
+            is_duplicate: false,
           )
         end
 
@@ -70,12 +79,12 @@ module Rack
             if val.nil? || val == true || val == false || val.kind_of?(Numeric)
               # keep these parameters as is
             elsif val.kind_of?(String)
-              val = val[0...max_len] + (max_len < val.length ? '...' : '') if max_len
+              val = val[0...max_len] + (max_len < val.length ? "..." : "") if max_len
             else
               val = val.class.name
             end
             if name.kind_of?(String)
-              name = name[0...max_len] + (max_len < name.length ? '...' : '') if max_len
+              name = name[0...max_len] + (max_len < name.length ? "..." : "") if max_len
             end
             [name, val]
           end
@@ -84,9 +93,9 @@ module Rack
         private
 
         def add_duration(elapsed_ms)
-          self[:duration_milliseconds]                += elapsed_ms
+          self[:duration_milliseconds] += elapsed_ms
           @parent[:sql_timings_duration_milliseconds] += elapsed_ms
-          @page[:duration_milliseconds_in_sql]        += elapsed_ms
+          @page[:duration_milliseconds_in_sql] += elapsed_ms
         end
 
         def format_backtrace(backtrace, full_backtrace)
@@ -94,9 +103,14 @@ module Rack
           backtrace.each_with_object("".dup) do |frame, stack_trace|
             line = frame.to_s
             unless full_backtrace
-              line = line.gsub(config.backtrace_remove, '') if config.backtrace_remove
-              next if config.backtrace_includes && config.backtrace_includes.none? { |regex| line =~ regex }
-              next if config.backtrace_ignores && config.backtrace_ignores.any? { |regex| line =~ regex }
+              line = line.gsub(config.backtrace_remove, "") if config.backtrace_remove
+              if config.backtrace_includes &&
+                   config.backtrace_includes.none? { |regex| line =~ regex }
+                next
+              end
+              if config.backtrace_ignores && config.backtrace_ignores.any? { |regex| line =~ regex }
+                next
+              end
             end
             stack_trace << line << "\n"
           end

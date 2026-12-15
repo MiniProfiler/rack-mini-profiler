@@ -15,7 +15,7 @@ module Rack
         count = page[:sql_count]
         return if count && count - page[:cached_sql_count].to_i < THRESHOLD
 
-        require 'mini_profiler/agent/analysis'
+        require "mini_profiler/agent/analysis"
         new.detect(page[:root])
       rescue StandardError
         # Optional analysis must never prevent viewing a recording.
@@ -24,9 +24,13 @@ module Rack
 
       def detect(root)
         @groups = {}
-        @shapes = Hash.new do |cache, text|
-          cache[text] = Agent::SqlShape.parse(Agent::Analysis.decode_sql(text), only: 'SELECT')&.key
-        end
+        @shapes =
+          Hash.new do |cache, text|
+            cache[text] = Agent::SqlShape.parse(
+              Agent::Analysis.decode_sql(text),
+              only: "SELECT",
+            )&.key
+          end
         @remaining = MAX_EVENTS
         @bytes = MAX_BYTES
         # Omit hints rather than report incomplete groups on large recordings.
@@ -54,9 +58,7 @@ module Rack
           frame = Agent::Analysis.frames(trace, limit: 1).first if trace
           (@groups[[shape, frame || path]] ||= []) << [field(timer[:id]), index]
         end
-        timer[:children]&.each do |child|
-          visit(child, path + [field(child[:name])])
-        end
+        timer[:children]&.each { |child| visit(child, path + [field(child[:name])]) }
       end
 
       def field(value)

@@ -1,31 +1,33 @@
 # frozen_string_literal: true
 
-require 'digest'
-require 'securerandom'
+require "digest"
+require "securerandom"
 
 module Rack
   class MiniProfiler
     class RedisStore < AbstractStore
-
       attr_reader :prefix
 
       EXPIRES_IN_SECONDS = 60 * 60 * 24
 
       def initialize(args = nil)
-        @args               = args || {}
-        @prefix             = @args.delete(:prefix) || 'MPRedisStore'
-        @redis_connection   = @args.delete(:connection)
+        @args = args || {}
+        @prefix = @args.delete(:prefix) || "MPRedisStore"
+        @redis_connection = @args.delete(:connection)
         @expires_in_seconds = @args.delete(:expires_in) || EXPIRES_IN_SECONDS
       end
 
       def save(page_struct)
-        result = redis.setex prefixed_id(page_struct[:id]), @expires_in_seconds, page_struct.to_storage_json
+        result =
+          redis.setex prefixed_id(page_struct[:id]),
+                      @expires_in_seconds,
+                      page_struct.to_storage_json
         return false if result == false
 
         index_flamegraph(page_struct) do |owner, summary|
           now, key = wall_time, flamegraphs_key(owner)
           redis.multi do |tx|
-            tx.zremrangebyscore(key, '-inf', now)
+            tx.zremrangebyscore(key, "-inf", now)
             tx.zadd(key, now + @expires_in_seconds, ::JSON.generate(summary))
             tx.expire(key, @expires_in_seconds)
           end
@@ -46,7 +48,7 @@ module Rack
       def flamegraphs(user)
         return [] unless (target = TimerStruct::Page.owner(user))
         key = flamegraphs_key(target)
-        redis.zremrangebyscore(key, '-inf', wall_time)
+        redis.zremrangebyscore(key, "-inf", wall_time)
         rows = redis.zrange(key, 0, -1).filter_map { |raw| parse_flamegraph_summary(raw) }
         return [] if rows.empty?
 
@@ -75,13 +77,13 @@ module Rack
       # Remove expired ids from the unviewed sorted set and return the remaining ids
       def get_unviewed_ids(user)
         key = user_key(user)
-        redis.zremrangebyscore(key, '-inf', wall_time)
-        redis.zrevrangebyscore(key, '+inf', '-inf')
+        redis.zremrangebyscore(key, "-inf", wall_time)
+        redis.zrevrangebyscore(key, "+inf", "-inf")
       end
 
       def diagnostics(user)
         client = (redis.respond_to? :_client) ? redis._client : redis.client
-"Redis prefix: #{@prefix}
+        "Redis prefix: #{@prefix}
 Redis location: #{client.host}:#{client.port} db: #{client.db}
 unviewed_ids: #{get_unviewed_ids(user)}
 "
@@ -97,11 +99,10 @@ unviewed_ids: #{get_unviewed_ids(user)}
       end
 
       def allowed_tokens
-        key1, key1_old, key2 = redis.mget("#{@prefix}-key1", "#{@prefix}-key1_old", "#{@prefix}-key2")
+        key1, key1_old, key2 =
+          redis.mget("#{@prefix}-key1", "#{@prefix}-key1_old", "#{@prefix}-key2")
 
-        if key1 && (key1.length == 32)
-          return [key1, key2].compact
-        end
+        return [key1, key2].compact if key1 && (key1.length == 32)
 
         timeout = Rack::MiniProfiler::AbstractStore::MAX_TOKEN_AGE
 
@@ -136,13 +137,14 @@ unviewed_ids: #{get_unviewed_ids(user)}
       COUNTER_LUA_SHA = Digest::SHA1.hexdigest(COUNTER_LUA)
 
       def should_take_snapshot?(period)
-        1 == cached_redis_eval(
-          COUNTER_LUA,
-          COUNTER_LUA_SHA,
-          reraise: false,
-          keys: [snapshot_counter_key()],
-          argv: [period]
-        )
+        1 ==
+          cached_redis_eval(
+            COUNTER_LUA,
+            COUNTER_LUA_SHA,
+            reraise: false,
+            keys: [snapshot_counter_key()],
+            argv: [period],
+          )
       end
 
       def push_snapshot(page_struct, group_name, config)
@@ -211,15 +213,16 @@ unviewed_ids: #{get_unviewed_ids(user)}
         redis.eval(
           lua,
           keys: [group_zset_key, group_hash_key, overview_zset_key],
-          argv: [id, score, group_name, per_group_limit, groups_limit, @prefix, bytes]
+          argv: [id, score, group_name, per_group_limit, groups_limit, @prefix, bytes],
         )
       end
 
       def fetch_snapshots_overview
         overview_zset_key = snapshot_overview_zset_key
-        groups = redis
-          .zrange(overview_zset_key, 0, -1, withscores: true)
-          .map { |(name, worst_score)| [name, { worst_score: worst_score }] }
+        groups =
+          redis
+            .zrange(overview_zset_key, 0, -1, withscores: true)
+            .map { |(name, worst_score)| [name, { worst_score: worst_score }] }
 
         prefixed_group_names = groups.map { |(group_name, _)| group_snapshot_zset_key(group_name) }
         metadata = redis.eval(<<~LUA, keys: prefixed_group_names)
@@ -243,17 +246,17 @@ unviewed_ids: #{get_unviewed_ids(user)}
         group_hash_key = group_snapshot_hash_key(group_name)
         snapshots = []
         corrupt_snapshots = []
-        redis.hgetall(group_hash_key).each do |id, bytes|
-          page = TimerStruct::Page.from_storage_json(bytes)
-          if page
-            snapshots << page
-          else
-            corrupt_snapshots << id
+        redis
+          .hgetall(group_hash_key)
+          .each do |id, bytes|
+            page = TimerStruct::Page.from_storage_json(bytes)
+            if page
+              snapshots << page
+            else
+              corrupt_snapshots << id
+            end
           end
-        end
-        if corrupt_snapshots.size > 0
-          cleanup_corrupt_snapshots(corrupt_snapshots, group_name)
-        end
+        cleanup_corrupt_snapshots(corrupt_snapshots, group_name) if corrupt_snapshots.size > 0
         snapshots
       end
 
@@ -292,10 +295,11 @@ unviewed_ids: #{get_unviewed_ids(user)}
       end
 
       def redis
-        @redis_connection ||= begin
-          require 'redis' unless defined? Redis
-          Redis.new(@args)
-        end
+        @redis_connection ||=
+          begin
+            require "redis" unless defined?(Redis)
+            Redis.new(@args)
+          end
       end
 
       def snapshot_counter_key
@@ -322,7 +326,7 @@ unviewed_ids: #{get_unviewed_ids(user)}
         begin
           redis.evalsha(script_sha, argv: argv, keys: keys)
         rescue ::Redis::CommandError => e
-          if e.message.start_with?('NOSCRIPT')
+          if e.message.start_with?("NOSCRIPT")
             redis.eval(script, argv: argv, keys: keys)
           else
             raise e if reraise
@@ -355,19 +359,15 @@ unviewed_ids: #{get_unviewed_ids(user)}
         redis.eval(
           lua,
           keys: [group_hash_key, group_zset_key, overview_zset_key],
-          argv: [group_name, *corrupt_snapshots_ids]
+          argv: [group_name, *corrupt_snapshots_ids],
         )
       end
 
       # only used in tests
       def wipe_snapshots_data
-        keys = redis.keys(group_snapshot_hash_key('*'))
-        keys += redis.keys(group_snapshot_zset_key('*'))
-        redis.del(
-          keys,
-          snapshot_overview_zset_key,
-          snapshot_counter_key
-        )
+        keys = redis.keys(group_snapshot_hash_key("*"))
+        keys += redis.keys(group_snapshot_zset_key("*"))
+        redis.del(keys, snapshot_overview_zset_key, snapshot_counter_key)
       end
     end
   end

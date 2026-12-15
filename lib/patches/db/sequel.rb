@@ -5,7 +5,11 @@ module Sequel
     alias_method :log_duration_original, :log_duration
     def log_duration(duration, message)
       # `duration` will be in seconds, but we need it in milliseconds for internal consistency.
-      ::Rack::MiniProfiler.record_sql(message, duration * 1000, round_trips: database_type == :sqlite ? 0 : 1)
+      ::Rack::MiniProfiler.record_sql(
+        message,
+        duration * 1000,
+        round_trips: database_type == :sqlite ? 0 : 1,
+      )
       log_duration_original(duration, message)
     end
   end

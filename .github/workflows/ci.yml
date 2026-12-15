@@ -24,6 +24,25 @@ jobs:
       - name: Check committed assets are up to date
         run: git diff --exit-code -- lib/html/includes.js lib/html/includes.css lib/mini_profiler/asset_version.rb
 
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    env:
+      RACK_VERSION: "3.2.0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+          rubygems: latest
+      - name: syntax_tree
+        if: ${{ !cancelled() }}
+        run: bundle exec rake stree:check
+      - name: Rubocop
+        if: ${{ !cancelled() }}
+        run: bundle exec rake rubocop
+
   build:
     runs-on: ubuntu-latest
     name: Ruby ${{ matrix.ruby }} (Rack ~> ${{ matrix.rack }})
@@ -53,8 +72,6 @@ jobs:
           rubygems: latest # `gem update --system` is run to update to the latest compatible RubyGems version.
       - name: Tests
         run: bundle exec rspec
-      - name: Rubocop
-        run: bundle exec rubocop
 
   postgres:
     name: PostgreSQL integration (Ruby 3.4)

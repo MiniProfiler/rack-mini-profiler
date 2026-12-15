@@ -1,15 +1,14 @@
 # frozen_string_literal: true
 
-require 'digest/sha2'
-require 'fileutils'
-require 'json'
-require 'securerandom'
-require 'tempfile'
+require "digest/sha2"
+require "fileutils"
+require "json"
+require "securerandom"
+require "tempfile"
 
 module Rack
   class MiniProfiler
     class FileStore < AbstractStore
-
       # Sub-class thread so we have a named thread (useful for debugging in Thread.list).
       class CacheCleanupThread < Thread
       end
@@ -40,7 +39,7 @@ module Rack
         end
 
         def write(key, data)
-          Tempfile.create('.mp_cache-', @path, binmode: true) do |file|
+          Tempfile.create(".mp_cache-", @path, binmode: true) do |file|
             file.write(data)
             file.close
             ::File.rename(file.path, path(key))
@@ -71,48 +70,50 @@ module Rack
         @path = args[:path]
         @expires_in_seconds = args[:expires_in] || EXPIRES_IN_SECONDS
         raise ArgumentError.new :path unless @path
-        FileUtils.mkdir_p(@path) unless ::File.exist?(@path)
+        FileUtils.mkdir_p(@path)
 
         @timer_struct_cache = FileCache.new(@path, "mp_timers")
-        @timer_struct_lock  = Mutex.new
-        @user_view_cache    = FileCache.new(@path, "mp_views")
-        @user_view_lock     = Mutex.new
+        @timer_struct_lock = Mutex.new
+        @user_view_cache = FileCache.new(@path, "mp_views")
+        @user_view_lock = Mutex.new
 
-        @auth_token_cache    = FileCache.new(@path, "tokens")
-        @auth_token_lock     = Mutex.new
+        @auth_token_cache = FileCache.new(@path, "tokens")
+        @auth_token_lock = Mutex.new
 
         me = self
-        t = CacheCleanupThread.new do
-          interval = 10
-          cleanup_cache_cycle = 3600
-          cycle_count = 1
+        t =
+          CacheCleanupThread.new do
+            interval = 10
+            cleanup_cache_cycle = 3600
+            cycle_count = 1
 
-          until Thread.current[:should_exit] do
-            # We don't want to hit the filesystem every 10s to clean up the cache so we need to do a bit of
-            # accounting to avoid sleeping that entire time.  We don't want to sleep for the entire period because
-            # it means the thread will stay live in hot deployment scenarios, keeping a potentially large memory
-            # graph from being garbage collected upon undeploy.
-            if cycle_count * interval >= cleanup_cache_cycle
-              cycle_count = 1
-              begin
-                me.cleanup_cache
-              rescue StandardError
-                # A failed sweep should not prevent later ones.
+            until Thread.current[:should_exit]
+              # We don't want to hit the filesystem every 10s to clean up the cache so we need to do a bit of
+              # accounting to avoid sleeping that entire time.  We don't want to sleep for the entire period because
+              # it means the thread will stay live in hot deployment scenarios, keeping a potentially large memory
+              # graph from being garbage collected upon undeploy.
+              if cycle_count * interval >= cleanup_cache_cycle
+                cycle_count = 1
+                begin
+                  me.cleanup_cache
+                rescue StandardError
+                  # A failed sweep should not prevent later ones.
+                end
               end
-            end
 
-            sleep(interval)
-            cycle_count += 1
+              sleep(interval)
+              cycle_count += 1
+            end
           end
-        end
 
         at_exit { t[:should_exit] = true }
       end
 
       def save(page_struct)
-        result = @timer_struct_lock.synchronize {
-          @timer_struct_cache.write(page_struct[:id], page_struct.to_storage_json)
-        }
+        result =
+          @timer_struct_lock.synchronize do
+            @timer_struct_cache.write(page_struct[:id], page_struct.to_storage_json)
+          end
         # A separate atomic file per graph avoids lost updates across workers.
         index_flamegraph(page_struct) do |owner, summary|
           FileCache.new(@path, flamegraph_prefix(owner))[summary[:id]] = summary
@@ -121,57 +122,53 @@ module Rack
       end
 
       def load(id)
-        @timer_struct_lock.synchronize {
+        @timer_struct_lock.synchronize do
           TimerStruct::Page.from_storage_json(@timer_struct_cache.read(id))
-        }
+        end
       end
 
       def flamegraphs(user)
         return [] unless (target = TimerStruct::Page.owner(user))
         prefix = "#{flamegraph_prefix(target)}_"
-        Dir.children(@path).filter_map do |name|
-          next unless name.start_with?(prefix)
-          summary = parse_flamegraph_summary(read_sidecar(::File.join(@path, name)))
-          summary if summary && @timer_struct_cache.exist?(summary[:id])
-        end
+        Dir
+          .children(@path)
+          .filter_map do |name|
+            next unless name.start_with?(prefix)
+            summary = parse_flamegraph_summary(read_sidecar(::File.join(@path, name)))
+            summary if summary && @timer_struct_cache.exist?(summary[:id])
+          end
       end
 
       def set_unviewed(user, id)
-        @user_view_lock.synchronize {
+        @user_view_lock.synchronize do
           current = unviewed_ids(user) || []
           current << id if String === id
           @user_view_cache[user] = current.uniq
-        }
+        end
       end
 
       def set_viewed(user, id)
-        @user_view_lock.synchronize {
+        @user_view_lock.synchronize do
           current = unviewed_ids(user) || []
           current.delete(id)
           @user_view_cache[user] = current.uniq
-        }
+        end
       end
 
       def set_all_unviewed(user, ids)
-        @user_view_lock.synchronize {
-          @user_view_cache[user] = ids.grep(String).uniq
-        }
+        @user_view_lock.synchronize { @user_view_cache[user] = ids.grep(String).uniq }
       end
 
       def get_unviewed_ids(user)
-        @user_view_lock.synchronize {
-          unviewed_ids(user)
-        }
+        @user_view_lock.synchronize { unviewed_ids(user) }
       end
 
       def flush_tokens
-        @auth_token_lock.synchronize {
-          @auth_token_cache.delete('')
-        }
+        @auth_token_lock.synchronize { @auth_token_cache.delete("") }
       end
 
       def allowed_tokens
-        @auth_token_lock.synchronize {
+        @auth_token_lock.synchronize do
           cached = @auth_token_cache[""]
           token1, token2, cycle_at = Array === cached ? cached : nil
           token1 = nil unless String === token1 && token1.length == 32
@@ -188,16 +185,16 @@ module Rack
           end
 
           [token1, token2].compact
-        }
+        end
       end
 
       def cleanup_cache
         files = Dir.children(@path)
         cutoff = Time.now - @expires_in_seconds
-        @timer_struct_lock.synchronize { delete_expired_files(files, 'mp_timers_', cutoff) }
-        @user_view_lock.synchronize { delete_expired_files(files, 'mp_views_', cutoff) }
-        delete_expired_files(files, 'mp_flamegraphs_', cutoff)
-        delete_expired_files(files, '.mp_cache-', cutoff)
+        @timer_struct_lock.synchronize { delete_expired_files(files, "mp_timers_", cutoff) }
+        @user_view_lock.synchronize { delete_expired_files(files, "mp_views_", cutoff) }
+        delete_expired_files(files, "mp_flamegraphs_", cutoff)
+        delete_expired_files(files, ".mp_cache-", cutoff)
       end
 
       private
@@ -228,7 +225,6 @@ module Rack
           # Another process may have renamed or removed the file.
         end
       end
-
     end
   end
 end

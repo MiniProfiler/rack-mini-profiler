@@ -4,7 +4,7 @@ class SqlPatches
   module PgAsyncTracking
     MAX_PENDING = 10_000
     MAX_PREPARED = 1_000
-    PIPELINE_WAIT = 'PostgreSQL pipeline wait'
+    PIPELINE_WAIT = "PostgreSQL pipeline wait"
 
     # A nil entry represents an unprofiled command. A nil queue means that a
     # native operation may have consumed results we could not see; don't attach
@@ -31,17 +31,34 @@ class SqlPatches
       # public result readers, even if the new command fails to send.
       discard: %i[
         discard_results
-        exec_prepared async_exec_prepared sync_exec_prepared
-        describe_prepared async_describe_prepared sync_describe_prepared
-        describe_portal async_describe_portal sync_describe_portal
-        close_portal async_close_portal sync_close_portal
+        exec_prepared
+        async_exec_prepared
+        sync_exec_prepared
+        describe_prepared
+        async_describe_prepared
+        sync_describe_prepared
+        describe_portal
+        async_describe_portal
+        sync_describe_portal
+        close_portal
+        async_close_portal
+        sync_close_portal
       ],
       # These calls also replace the unnamed prepared statement.
       discard_unnamed: %i[
-        exec query async_exec async_query sync_exec
-        exec_params async_exec_params sync_exec_params
-        set_client_encoding async_set_client_encoding sync_set_client_encoding client_encoding=
-      ]
+        exec
+        query
+        async_exec
+        async_query
+        sync_exec
+        exec_params
+        async_exec_params
+        sync_exec_params
+        set_client_encoding
+        async_set_client_encoding
+        sync_set_client_encoding
+        client_encoding=
+      ],
     }.freeze
     private_constant :METHODS, :State, :Command, :UNPROFILED_SQL
 
@@ -77,28 +94,32 @@ class SqlPatches
       discard = operation == :discard || operation == :discard_unnamed
       sync_read = name == :sync_get_result
       waiting_method = operation == :wait
-      wrapper = proc do |*args, &block|
-        current = @miniprofiler_pg_async
-        io = @miniprofiler_pg_io
-        frozen = frozen?
-        if frozen || io || (reading_method && !current) ||
-           (!current && (!@prepare_map || @prepare_map.empty?) && (discard || (plain_send && !PgAsyncTracking.measuring_context)))
-          if io && !frozen && !waiting_method
-            # pg's Ruby get_result normally delegates once to sync_get_result.
-            # Other nested calls can send or consume results out of order.
-            @miniprofiler_pg_io = sync_read && io == :delegating ? :reading : :reentered
+      wrapper =
+        proc do |*args, &block|
+          current = @miniprofiler_pg_async
+          io = @miniprofiler_pg_io
+          frozen = frozen?
+          if frozen || io || (reading_method && !current) ||
+               (
+                 !current && (!@prepare_map || @prepare_map.empty?) &&
+                   (discard || (plain_send && !PgAsyncTracking.measuring_context))
+               )
+            if io && !frozen && !waiting_method
+              # pg's Ruby get_result normally delegates once to sync_get_result.
+              # Other nested calls can send or consume results out of order.
+              @miniprofiler_pg_io = sync_read && io == :delegating ? :reading : :reentered
+            end
+            next prepend ? super(*args, &block) : __send__(original, *args, &block)
           end
-          next prepend ? super(*args, &block) : __send__(original, *args, &block)
-        end
 
-        PgAsyncTracking.instrument(self, name, operation, args, block) do |driver_block = block|
-          if prepend
-            super(*args, &driver_block)
-          else
-            __send__(original, *args, &driver_block)
+          PgAsyncTracking.instrument(self, name, operation, args, block) do |driver_block = block|
+            if prepend
+              super(*args, &driver_block)
+            else
+              __send__(original, *args, &driver_block)
+            end
           end
-        end
-      end.ruby2_keywords
+        end.ruby2_keywords
       # pg supports using connections created in a non-main Ractor. The
       # generated methods must work there even when no profiling is active.
       Ractor.make_shareable(wrapper) if defined?(Ractor.make_shareable)
@@ -136,14 +157,15 @@ class SqlPatches
         current = state(connection)
         current.batch_page_ids = nil if current
         forget_pending(connection, current, force: name != :discard_results)
-        remove_prepared(connection, '') if operation == :discard_unnamed
+        remove_prepared(connection, "") if operation == :discard_unnamed
         yield
       end
     end
 
     def self.send_command(connection, operation, args)
       context = measuring_context
-      start = Process.clock_gettime(Process::CLOCK_MONOTONIC) if context && operation != :send_other && operation != :send_close
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC) if context &&
+        operation != :send_other && operation != :send_close
       completed = false
       connection.instance_variable_set(:@miniprofiler_pg_io, :sending)
       begin
@@ -164,13 +186,16 @@ class SqlPatches
 
       current = detect_pipeline(connection)
       pipeline = current&.pipeline
-      remove_prepared(connection, '') if !pipeline && operation == :send_sql
+      remove_prepared(connection, "") if !pipeline && operation == :send_sql
       name = sql_string(args[0]) unless operation == :send_sql || operation == :send_other
       sql =
         case operation
-        when :send_sql then sql_string(args[0]) if start
-        when :send_prepare then sql_string(args[1])
-        when :send_prepared then mapped_sql(connection, name) if start && name
+        when :send_sql
+          sql_string(args[0]) if start
+        when :send_prepare
+          sql_string(args[1])
+        when :send_prepared
+          mapped_sql(connection, name) if start && name
         end
       recording = start && sql && context.equal?(measuring_context)
       if !pipeline || current.pending
@@ -179,7 +204,11 @@ class SqlPatches
         if recording || operation == :send_prepare || operation == :send_close
           command = Command.new(nil, nil, nil, operation, name, operation == :send_sql ? nil : sql)
         end
-        enqueue(connection, current, command || (UNPROFILED_SQL if pipeline && operation == :send_sql))
+        enqueue(
+          connection,
+          current,
+          command || (UNPROFILED_SQL if pipeline && operation == :send_sql),
+        )
       end
       completed = true
 
@@ -204,8 +233,10 @@ class SqlPatches
       unless completed
         forget_pending(connection, state(connection), force: true)
         case operation
-        when :send_prepare, :send_close then forget_prepared(connection, sql_string(args[0]))
-        when :send_sql then remove_prepared(connection, '')
+        when :send_prepare, :send_close
+          forget_prepared(connection, sql_string(args[0]))
+        when :send_sql
+          remove_prepared(connection, "")
         end
       end
     end
@@ -223,7 +254,13 @@ class SqlPatches
       return ::Rack::MiniProfiler.record_sql(sql, elapsed_ms, params) unless batch
 
       page_id = context.page_struct[:id]
-      record = ::Rack::MiniProfiler.record_sql(sql, elapsed_ms, params, round_trips: batch[page_id] ? 0 : 1)
+      record =
+        ::Rack::MiniProfiler.record_sql(
+          sql,
+          elapsed_ms,
+          params,
+          round_trips: batch[page_id] ? 0 : 1,
+        )
       if record
         record[:pipelined] = true
         batch[page_id] = true
@@ -257,14 +294,18 @@ class SqlPatches
       # Even an empty tracked pipeline needs the guard: a wrapper can issue
       # and consume a command during this read, before profiling starts.
       start = Process.clock_gettime(Process::CLOCK_MONOTONIC) if context
-      connection.instance_variable_set(:@miniprofiler_pg_io, last || name == :sync_get_result ? :reading : :delegating)
+      connection.instance_variable_set(
+        :@miniprofiler_pg_io,
+        last || name == :sync_get_result ? :reading : :delegating,
+      )
       observed = false
       if block
-        driver_block = proc do |result|
-          observed = true
-          finish_read(connection, current, result, last, context, start)
-          block.call(result)
-        end
+        driver_block =
+          proc do |result|
+            observed = true
+            finish_read(connection, current, result, last, context, start)
+            block.call(result)
+          end
       end
 
       begin
@@ -289,7 +330,9 @@ class SqlPatches
     end
 
     def self.finish_read(connection, current, result, last, context, start)
-      received(connection, current, result, last, context, elapsed_time(start)) unless finish_io(connection)
+      unless finish_io(connection)
+        received(connection, current, result, last, context, elapsed_time(start))
+      end
     end
 
     def self.finish_io(connection)
@@ -312,7 +355,9 @@ class SqlPatches
       command = current.pending&.first
       first_fetch = !current.result_seen
       result = yield
-      record_wait(current.pipeline, command, first_fetch, context, elapsed_time(started)) if current.equal?(state(connection))
+      if current.equal?(state(connection))
+        record_wait(current.pipeline, command, first_fetch, context, elapsed_time(started))
+      end
       result
     end
 
@@ -373,7 +418,7 @@ class SqlPatches
       aborted = defined?(::PG::PGRES_PIPELINE_ABORTED) && status == ::PG::PGRES_PIPELINE_ABORTED
       case command.operation
       when :send_sql
-        remove_prepared(connection, '') unless aborted
+        remove_prepared(connection, "") unless aborted
       when :send_prepare
         if status == ::PG::PGRES_COMMAND_OK
           store_prepared(connection, command.name, command.sql)
@@ -384,7 +429,8 @@ class SqlPatches
         forget_prepared(connection, command.name) if status == ::PG::PGRES_COMMAND_OK
       when :send_prepared
         # SQL such as DEALLOCATE can bypass the profiler's prepare wrappers.
-        if status == ::PG::PGRES_FATAL_ERROR && result.error_field(::PG::PG_DIAG_SQLSTATE) == '26000'
+        if status == ::PG::PGRES_FATAL_ERROR &&
+             result.error_field(::PG::PG_DIAG_SQLSTATE) == "26000"
           remove_prepared(connection, command.name)
         end
         return mapped_sql(connection, command.name) if command.record
@@ -404,7 +450,7 @@ class SqlPatches
           elapsed_ms,
           first_fetch: first_fetch,
           backtrace: command.backtrace,
-          full_backtrace: context.full_backtrace
+          full_backtrace: context.full_backtrace,
         )
         command.backtrace = nil if command.record[:stack_trace_snippet]
       end
@@ -424,22 +470,24 @@ class SqlPatches
       sql = sql_string(args[1]) if operation == :prepare
       # An attempted unnamed Parse can destroy the old one even on error.
       forget_prepared(connection, name) if operation == :prepare && (name.nil? || name.empty?)
-      update = proc do |result|
-        if result.respond_to?(:result_status) && result.result_status == ::PG::PGRES_COMMAND_OK
-          if operation == :prepare
-            store_prepared(connection, name, sql)
-          else
-            forget_prepared(connection, name)
+      update =
+        proc do |result|
+          if result.respond_to?(:result_status) && result.result_status == ::PG::PGRES_COMMAND_OK
+            if operation == :prepare
+              store_prepared(connection, name, sql)
+            else
+              forget_prepared(connection, name)
+            end
           end
         end
-      end
       observed = false
       if block
-        driver_block = proc do |result|
-          observed = true
-          update.call(result) unless finish_io(connection)
-          block.call(result)
-        end
+        driver_block =
+          proc do |result|
+            observed = true
+            update.call(result) unless finish_io(connection)
+            block.call(result)
+          end
       end
 
       connection.instance_variable_set(:@miniprofiler_pg_io, :preparing)
@@ -460,7 +508,9 @@ class SqlPatches
       return if connection.frozen?
       return forget_prepared(connection, name) unless name && sql
 
-      map = connection.instance_variable_get(:@prepare_map) || connection.instance_variable_set(:@prepare_map, {})
+      map =
+        connection.instance_variable_get(:@prepare_map) ||
+          connection.instance_variable_set(:@prepare_map, {})
       map.shift if map.length >= MAX_PREPARED && !map.key?(name)
       map[name] = sql
     end
@@ -486,7 +536,8 @@ class SqlPatches
         forget_prepared(connection)
       else
         command = current.pending.first
-        if !current.result_seen && command && (command.operation == :send_prepare || command.operation == :send_close)
+        if !current.result_seen && command &&
+             (command.operation == :send_prepare || command.operation == :send_close)
           forget_prepared(connection, command.name)
         end
         set_state(connection, nil)
@@ -542,7 +593,8 @@ class SqlPatches
     end
 
     def self.copy_result?(status)
-      status == ::PG::PGRES_COPY_IN || status == ::PG::PGRES_COPY_OUT || status == ::PG::PGRES_COPY_BOTH
+      status == ::PG::PGRES_COPY_IN || status == ::PG::PGRES_COPY_OUT ||
+        status == ::PG::PGRES_COPY_BOTH
     end
   end
 end

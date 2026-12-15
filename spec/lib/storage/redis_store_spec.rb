@@ -5,42 +5,41 @@ describe Rack::MiniProfiler::RedisStore do
   let(:page_class) { Rack::MiniProfiler::TimerStruct::Page }
   let(:store) { Rack::MiniProfiler::RedisStore.new(db: 2, expires_in: 4) }
 
-  before do
-    store.send(:redis).flushdb
+  before { store.send(:redis).flushdb }
+
+  let(:page_structs) do
+    [Rack::MiniProfiler::TimerStruct::Page.new({}), Rack::MiniProfiler::TimerStruct::Page.new({})]
   end
 
-  let(:page_structs) { [Rack::MiniProfiler::TimerStruct::Page.new({}),
-                        Rack::MiniProfiler::TimerStruct::Page.new({})] }
-
-  it_behaves_like 'flamegraph history' do
-    it 'skips evicted pages without reading their payloads' do
+  it_behaves_like "flamegraph history" do
+    it "skips evicted pages without reading their payloads" do
       store.save(graph)
       store.send(:redis).del("#{store.prefix}:page:#{graph[:id]}")
-      expect(store.flamegraphs('alice')).to be_empty
+      expect(store.flamegraphs("alice")).to be_empty
     end
 
-    it 'expires old entries even when a newer capture keeps the index alive' do
+    it "expires old entries even when a newer capture keeps the index alive" do
       allow(store).to receive(:wall_time).and_return(100)
       store.save(graph)
       allow(store).to receive(:wall_time).and_return(105)
-      graph[:id] = 'new'
+      graph[:id] = "new"
       store.save(graph)
-      expect(store.flamegraphs('alice').map { |row| row[:id] }).to eq(['new'])
+      expect(store.flamegraphs("alice").map { |row| row[:id] }).to eq(["new"])
     end
   end
 
   include_examples "snapshots storage", Rack::MiniProfiler::RedisStore.new(db: 2, expires_in: 4)
 
-  context 'establishing a connection to something other than the default' do
+  context "establishing a connection to something other than the default" do
     describe "connection" do
-      it 'can still store the resulting value' do
+      it "can still store the resulting value" do
         page_struct = Rack::MiniProfiler::TimerStruct::Page.new({})
         page_struct[:id] = "XYZ"
         page_struct[:random] = "random"
         store.save(page_struct)
       end
 
-      it 'uses the correct db' do
+      it "uses the correct db" do
         # redis is private, and possibly should remain so?
         redis = store.send(:redis)
         client = redis.respond_to?(:_client) ? redis._client : redis.client
@@ -49,9 +48,9 @@ describe Rack::MiniProfiler::RedisStore do
     end
   end
 
-  context 'passing in a Redis connection' do
-    describe 'connection' do
-      it 'uses the passed in object rather than creating a new one' do
+  context "passing in a Redis connection" do
+    describe "connection" do
+      it "uses the passed in object rather than creating a new one" do
         connection = instance_double("redis-connection")
         store = Rack::MiniProfiler::RedisStore.new(connection: connection)
 
@@ -62,70 +61,76 @@ describe Rack::MiniProfiler::RedisStore do
     end
   end
 
-  context 'page struct' do
-    describe 'storage' do
-      it 'can store a PageStruct and retrieve it' do
+  context "page struct" do
+    describe "storage" do
+      it "can store a PageStruct and retrieve it" do
         page = page_structs.first
-        page[:id] = 'XYZ'
-        page[:random] = 'random'
-        page[:custom_fields] = { 'field' => 'value' }
-        page[:flamegraph] = { 'samples' => 3 }
-        page.root.add_sql('SELECT 1', 1, page, nil, true)
+        page[:id] = "XYZ"
+        page[:random] = "random"
+        page[:custom_fields] = { "field" => "value" }
+        page[:flamegraph] = { "samples" => 3 }
+        page.root.add_sql("SELECT 1", 1, page, nil, true)
         store.save(page)
 
         loaded = store.load(page[:id])
-        expect(loaded[:random]).to eq('random')
-        expect(loaded[:id]).to eq('XYZ')
+        expect(loaded[:random]).to eq("random")
+        expect(loaded[:id]).to eq("XYZ")
         expect(loaded[:custom_fields]).to eq(page[:custom_fields])
         expect(loaded[:flamegraph]).to eq(page[:flamegraph])
-        expect(loaded.root[:sql_timings].first[:formatted_command_string]).to eq('SELECT 1')
+        expect(loaded.root[:sql_timings].first[:formatted_command_string]).to eq("SELECT 1")
       end
 
-      it 'deletes corrupt or non-page JSON values on load' do
+      it "deletes corrupt or non-page JSON values on load" do
         redis = store.send(:redis)
         key = "#{store.prefix}:page:XYZ"
-        ['{', '[]', '{}'].each do |raw|
+        ["{", "[]", "{}"].each do |raw|
           redis.set(key, raw)
-          expect(store.load('XYZ')).to be_nil
+          expect(store.load("XYZ")).to be_nil
           expect(redis.get(key)).to be_nil
         end
       end
 
-      it 'can list unviewed items for a user' do
+      it "can list unviewed items for a user" do
         page_structs.each do |page_struct|
           store.save(page_struct)
-          store.set_unviewed('a', page_struct[:id])
+          store.set_unviewed("a", page_struct[:id])
         end
 
-        expect(store.get_unviewed_ids('a')).to match_array(page_structs.map { |page_struct| page_struct[:id] })
+        expect(store.get_unviewed_ids("a")).to match_array(
+          page_structs.map { |page_struct| page_struct[:id] },
+        )
       end
 
-      it 'can set all unviewed items for a user' do
+      it "can set all unviewed items for a user" do
         page_structs.each { |page_struct| store.save(page_struct) }
-        expect(store.get_unviewed_ids('a')).to be_empty
+        expect(store.get_unviewed_ids("a")).to be_empty
 
-        store.set_all_unviewed('a', page_structs.map { |page_struct| page_struct[:id] })
+        store.set_all_unviewed("a", page_structs.map { |page_struct| page_struct[:id] })
 
-        expect(store.get_unviewed_ids('a')).to match_array(page_structs.map { |page_struct| page_struct[:id] })
+        expect(store.get_unviewed_ids("a")).to match_array(
+          page_structs.map { |page_struct| page_struct[:id] },
+        )
       end
 
-      it 'can set an item to viewed once it is unviewed' do
+      it "can set an item to viewed once it is unviewed" do
         page_structs.each do |page_struct|
           store.save(page_struct)
-          store.set_unviewed('a', page_struct[:id])
+          store.set_unviewed("a", page_struct[:id])
         end
 
-        store.set_viewed('a', page_structs.first[:id])
-        expect(store.get_unviewed_ids('a')).to match_array(page_structs.drop(1).map { |page_struct| page_struct[:id] })
+        store.set_viewed("a", page_structs.first[:id])
+        expect(store.get_unviewed_ids("a")).to match_array(
+          page_structs.drop(1).map { |page_struct| page_struct[:id] },
+        )
       end
     end
   end
 
-  describe '#get_unviewed_ids' do
-    let(:expired_record_key) { 'xyz098' }
+  describe "#get_unviewed_ids" do
+    let(:expired_record_key) { "xyz098" }
     let(:user) { 1234 }
 
-    it 'onlies return ids for keys that are not expired' do
+    it "onlies return ids for keys that are not expired" do
       # Simulate a record which will expire
       store.save(page_structs.first)
       store.set_unviewed(user, page_structs.first[:id])
@@ -144,11 +149,9 @@ describe Rack::MiniProfiler::RedisStore do
       expect(store.get_unviewed_ids(user)).to eq([page_structs.last[:id]])
     end
 
-    it 'does not depend on CLOCK_MONOTONIC across hosts or reboots' do
+    it "does not depend on CLOCK_MONOTONIC across hosts or reboots" do
       store.save(page_structs.first)
-      clock_travel(100.0) do
-        store.set_unviewed(user, page_structs.first[:id])
-      end
+      clock_travel(100.0) { store.set_unviewed(user, page_structs.first[:id]) }
 
       # Simulate a second server with a much higher monotonic uptime
       clock_travel(100_000_000.0) do
@@ -156,12 +159,10 @@ describe Rack::MiniProfiler::RedisStore do
       end
 
       # Simulate a reboot where monotonic clock resets near zero
-      clock_travel(1.0) do
-        expect(store.get_unviewed_ids(user)).to eq([page_structs.first[:id]])
-      end
+      clock_travel(1.0) { expect(store.get_unviewed_ids(user)).to eq([page_structs.first[:id]]) }
     end
 
-    it 'expires unviewed ids using wall-clock time without colliding with legacy v1 keys' do
+    it "expires unviewed ids using wall-clock time without colliding with legacy v1 keys" do
       base_time = 1_700_000_000.0
       allow(store).to receive(:wall_time).and_return(base_time)
 
@@ -170,42 +171,42 @@ describe Rack::MiniProfiler::RedisStore do
 
       # Legacy v1 sorted set with monotonic scores remains untouched for old nodes during rolling upgrades
       legacy_key = "#{store.prefix}-#{user}-v1"
-      store.send(:redis).zadd(legacy_key, 500_000, 'legacy-id')
+      store.send(:redis).zadd(legacy_key, 500_000, "legacy-id")
 
       expect(store.get_unviewed_ids(user)).to eq([page_structs.first[:id]])
-      expect(store.send(:redis).zrange(legacy_key, 0, -1)).to eq(['legacy-id'])
+      expect(store.send(:redis).zrange(legacy_key, 0, -1)).to eq(["legacy-id"])
 
       allow(store).to receive(:wall_time).and_return(base_time + 10)
       expect(store.get_unviewed_ids(user)).to eq([])
     end
 
-    it 'handles Redis TTL sentinels (-2 missing and -1 no expiry) cleanly' do
+    it "handles Redis TTL sentinels (-2 missing and -1 no expiry) cleanly" do
       base_time = 1_700_000_000.0
       allow(store).to receive(:wall_time).and_return(base_time)
 
       # Missing key (TTL == -2) is not added to the unviewed set
-      store.set_unviewed(user, 'missing-id')
+      store.set_unviewed(user, "missing-id")
       expect(store.get_unviewed_ids(user)).to eq([])
 
       # Key without expiration (TTL == -1) falls back to @expires_in_seconds
-      store.send(:redis).set("#{store.prefix}:page:no-ttl-id", 'payload')
-      store.set_unviewed(user, 'no-ttl-id')
-      expect(store.get_unviewed_ids(user)).to eq(['no-ttl-id'])
+      store.send(:redis).set("#{store.prefix}:page:no-ttl-id", "payload")
+      store.set_unviewed(user, "no-ttl-id")
+      expect(store.get_unviewed_ids(user)).to eq(["no-ttl-id"])
 
       allow(store).to receive(:wall_time).and_return(base_time + 5)
       expect(store.get_unviewed_ids(user)).to eq([])
     end
   end
 
-  describe 'allowed_tokens' do
-    it 'does not delete tokens when looking up a similarly named page' do
+  describe "allowed_tokens" do
+    it "does not delete tokens when looking up a similarly named page" do
       tokens = store.allowed_tokens
 
-      expect(store.load('-key1')).to be_nil
+      expect(store.load("-key1")).to be_nil
       expect(store.allowed_tokens).to eq(tokens)
     end
 
-    it 'returns tokens' do
+    it "returns tokens" do
       store.flush_tokens
 
       tokens = store.allowed_tokens
@@ -218,11 +219,8 @@ describe Rack::MiniProfiler::RedisStore do
     end
   end
 
-  describe 'data resilience on upgrade' do
-
-    before do
-      store.send(:redis).sadd("MPRedisStore-bob-v", "test")
-    end
+  describe "data resilience on upgrade" do
+    before { store.send(:redis).sadd("MPRedisStore-bob-v", "test") }
 
     it "handles set_viewed" do
       store.set_viewed("bob", "x")
@@ -239,81 +237,78 @@ describe Rack::MiniProfiler::RedisStore do
 
       store.set_unviewed("bob", "XYZ")
     end
-
   end
 
-  describe 'diagnostics' do
+  describe "diagnostics" do
     it "returns useful info" do
-      res = store.diagnostics('a')
-      expected = "Redis prefix: MPRedisStore\nRedis location: localhost:6379 db: 2\nunviewed_ids: []\n"
+      res = store.diagnostics("a")
+      expected =
+        "Redis prefix: MPRedisStore\nRedis location: localhost:6379 db: 2\nunviewed_ids: []\n"
       expect(res).to eq(expected)
     end
   end
 
-  describe '#fetch_snapshots_group' do
+  describe "#fetch_snapshots_group" do
     # testing implementation details; feel free to remove
     # if/when it becomes irrelevant
-    it 'deletes corrupt/invalid snapshots' do
+    it "deletes corrupt/invalid snapshots" do
       config.max_snapshots_per_group = 3
       page1 = page_class.new({}).tap { |s| s[:root].record_time(1.0) }
-      store.push_snapshot(page1, 'group1', config)
+      store.push_snapshot(page1, "group1", config)
 
       page2 = page_class.new({}).tap { |s| s[:root].record_time(2.0) }
-      store.push_snapshot(page2, 'group1', config)
+      store.push_snapshot(page2, "group1", config)
 
-      snapshots = store.fetch_snapshots_group('group1')
-      expect(snapshots.map { |s| s[:id] }).to contain_exactly(
-        page1[:id],
-        page2[:id]
-      )
+      snapshots = store.fetch_snapshots_group("group1")
+      expect(snapshots.map { |s| s[:id] }).to contain_exactly(page1[:id], page2[:id])
       overview = store.snapshots_overview
       expect(overview.size).to eq(1)
       expect(overview.first[:worst_score]).to eq(2.0)
 
       redis = store.send(:redis)
-      redis.hset(store.send(:group_snapshot_hash_key, 'group1'), page2[:id], '{')
+      redis.hset(store.send(:group_snapshot_hash_key, "group1"), page2[:id], "{")
 
-      snapshots = store.fetch_snapshots_group('group1')
+      snapshots = store.fetch_snapshots_group("group1")
       expect(snapshots.map { |s| s[:id] }).to contain_exactly(page1[:id])
 
       overview = store.snapshots_overview
       expect(overview.size).to eq(1)
       expect(overview.first[:worst_score]).to eq(1.0)
 
-      redis.hset(store.send(:group_snapshot_hash_key, 'group1'), page1[:id], '[]')
+      redis.hset(store.send(:group_snapshot_hash_key, "group1"), page1[:id], "[]")
 
-      snapshots = store.fetch_snapshots_group('group1')
+      snapshots = store.fetch_snapshots_group("group1")
       expect(snapshots.size).to eq(0)
 
       overview = store.snapshots_overview
       expect(overview.size).to eq(0)
-      expect(redis.hgetall(store.send(:group_snapshot_hash_key, 'group1'))).to eq({})
-      expect(redis.zrange(store.send(:group_snapshot_zset_key, 'group1'), 0, -1)).to eq([])
+      expect(redis.hgetall(store.send(:group_snapshot_hash_key, "group1"))).to eq({})
+      expect(redis.zrange(store.send(:group_snapshot_zset_key, "group1"), 0, -1)).to eq([])
     end
   end
 
-  describe '#load_snapshot' do
+  describe "#load_snapshot" do
     # testing some implementation details feel free to remove if this
     # becomes irrelevant
-    it 'deletes corrupt/invalid snapshots' do
+    it "deletes corrupt/invalid snapshots" do
       store.send(:wipe_snapshots_data)
 
       corrupt_page = Rack::MiniProfiler::TimerStruct::Page.new({})
-      corrupt_page[:id] = 'group1'
+      corrupt_page[:id] = "group1"
       corrupt_page[:root].record_time(100)
-      store.push_snapshot(corrupt_page, 'group1', Rack::MiniProfiler::Config.default)
+      store.push_snapshot(corrupt_page, "group1", Rack::MiniProfiler::Config.default)
 
       redis = store.send(:redis)
-      redis.hset(store.send(:group_snapshot_hash_key, 'group1'), corrupt_page[:id], '{}')
+      redis.hset(store.send(:group_snapshot_hash_key, "group1"), corrupt_page[:id], "{}")
 
-      loaded = store.load_snapshot(corrupt_page[:id], 'group1')
+      loaded = store.load_snapshot(corrupt_page[:id], "group1")
       expect(loaded).to eq(nil)
       overview = store.snapshots_overview
       expect(overview.size).to eq(0)
-      snapshots = store.fetch_snapshots_group('group1')
+      snapshots = store.fetch_snapshots_group("group1")
       expect(snapshots.size).to eq(0)
-      expect(redis.hgetall(store.send(:group_snapshot_hash_key, 'group1'))).to eq({})
-      expect(redis.zrange(store.send(:group_snapshot_zset_key, 'group1'), 0, -1)).to eq([])
+      expect(redis.hgetall(store.send(:group_snapshot_hash_key, "group1"))).to eq({})
+      expect(redis.zrange(store.send(:group_snapshot_zset_key, "group1"), 0, -1)).to eq([])
     end
   end
 end

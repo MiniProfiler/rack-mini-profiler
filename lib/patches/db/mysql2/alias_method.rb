@@ -7,8 +7,8 @@ class Mysql2::Result
   def each(*args, &blk)
     return each_without_profiling(*args, &blk) unless defined?(@miniprofiler_sql_id)
 
-    start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    result       = each_without_profiling(*args, &blk)
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = each_without_profiling(*args, &blk)
     elapsed_time = SqlPatches.elapsed_time(start)
 
     @miniprofiler_sql_id.report_reader_duration(elapsed_time)
@@ -21,9 +21,7 @@ class Mysql2::Client
   def query(*args, &blk)
     return query_without_profiling(*args, &blk) unless SqlPatches.should_measure?
 
-    result, record = SqlPatches.record_sql(args[0]) do
-      query_without_profiling(*args, &blk)
-    end
+    result, record = SqlPatches.record_sql(args[0]) { query_without_profiling(*args, &blk) }
     result.instance_variable_set("@miniprofiler_sql_id", record) if result
     result
   end

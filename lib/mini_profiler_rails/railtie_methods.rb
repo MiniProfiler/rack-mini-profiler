@@ -25,16 +25,12 @@ module Rack::MiniProfilerRailsMethods
     node[:duration_without_children_milliseconds] = duration_ms - children_duration
     to_be_moved[:requests].each { |req| current.move_child(req, node) }
 
-    current.sql_timings.each do |sql|
-      to_be_moved[:sql] << sql if should_move?(sql, node)
-    end
+    current.sql_timings.each { |sql| to_be_moved[:sql] << sql if should_move?(sql, node) }
     to_be_moved[:sql].each { |sql| current.move_sql(sql, node) }
 
     current.custom_timings.each do |type, timings|
       to_be_moved[:custom] = []
-      timings.each do |custom|
-        to_be_moved[:custom] << custom if should_move?(custom, node)
-      end
+      timings.each { |custom| to_be_moved[:custom] << custom if should_move?(custom, node) }
       to_be_moved[:custom].each { |custom| current.move_custom(type, custom, node) }
     end
   end
@@ -47,8 +43,7 @@ module Rack::MiniProfilerRailsMethods
   def should_move?(child, node)
     start = :start_milliseconds
     duration = :duration_milliseconds
-    child[start] >= node[start] &&
-    child[start] + child[duration] <= node[start] + node[duration]
+    child[start] >= node[start] && child[start] + child[duration] <= node[start] + node[duration]
   end
 
   def get_webpacker_assets_path

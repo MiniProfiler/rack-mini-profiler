@@ -27,10 +27,12 @@ class Plucky::Query
   private
 
   def profile_database_operation(method, message, *args, &blk)
-    return self.send("#{method.id2name}_without_profiling", *args, &blk) unless SqlPatches.should_measure?
+    unless SqlPatches.should_measure?
+      return self.send("#{method.id2name}_without_profiling", *args, &blk)
+    end
 
-    start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    result       = self.send("#{method.id2name}_without_profiling", *args, &blk)
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = self.send("#{method.id2name}_without_profiling", *args, &blk)
     elapsed_time = SqlPatches.elapsed_time(start)
 
     query_message = "#{@collection.name}.#{method.id2name} => #{message}"
@@ -40,9 +42,11 @@ class Plucky::Query
   end
 
   def filtered_inspect(hash = to_hash())
-    hash_string = hash.reject { |key| key == :transformer }.collect do |key, value|
-      "  #{key}: #{value.inspect}"
-    end.join(",\n")
+    hash_string =
+      hash
+        .reject { |key| key == :transformer }
+        .collect { |key, value| "  #{key}: #{value.inspect}" }
+        .join(",\n")
 
     "{\n#{hash_string}\n}"
   end

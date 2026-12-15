@@ -4,18 +4,16 @@ module Rack
   class MiniProfiler
     module TimerStruct
       class Request < TimerStruct::Base
-
         def self.createRoot(name, page)
-          TimerStruct::Request.new(name, page, nil).tap do |timer|
-            timer[:is_root] = true
-          end
+          TimerStruct::Request.new(name, page, nil).tap { |timer| timer[:is_root] = true }
         end
 
         attr_accessor :children_duration, :start, :parent
 
         def initialize(name, page, parent)
-          start_millis = (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).to_i - page[:started]
-          depth        = parent ? parent.depth + 1 : 0
+          start_millis =
+            (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).to_i - page[:started]
+          depth = parent ? parent.depth + 1 : 0
           super(
             id: MiniProfiler.generate_id,
             name: name,
@@ -37,13 +35,15 @@ module Rack
             executed_readers: 0,
             executed_scalars: 0,
             executed_non_queries: 0,
-            custom_timing_stats: {},
-            custom_timings: {}
+            custom_timing_stats: {
+            },
+            custom_timings: {
+            },
           )
           @children_duration = 0
-          @start             = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          @parent            = parent
-          @page              = page
+          @start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          @parent = parent
+          @page = page
         end
 
         def name
@@ -79,12 +79,14 @@ module Rack
         end
 
         def add_child(name)
-          TimerStruct::Request.new(name, @page, self).tap do |timer|
-            self[:children].push(timer)
-            self[:has_children]      = true
-            timer[:parent_timing_id] = self[:id]
-            timer[:depth]            = self[:depth] + 1
-          end
+          TimerStruct::Request
+            .new(name, @page, self)
+            .tap do |timer|
+              self[:children].push(timer)
+              self[:has_children] = true
+              timer[:parent_timing_id] = self[:id]
+              timer[:depth] = self[:depth] + 1
+            end
         end
 
         def move_child(child, destination)
@@ -101,17 +103,28 @@ module Rack
           end
         end
 
-        def add_sql(query, elapsed_ms, page, params = nil, skip_backtrace = false, full_backtrace = false, cached = false, round_trips: 1)
-          TimerStruct::Sql.new(query, elapsed_ms, page, self, params, skip_backtrace, full_backtrace, cached).tap do |timer|
-            self[:sql_timings].push(timer)
-            timer[:parent_timing_id] = self[:id]
-            self[:has_sql_timings]   = true
-            self[:sql_timings_duration_milliseconds] += elapsed_ms
-            page[:duration_milliseconds_in_sql]      += elapsed_ms
-            page[:sql_count] += 1
-            page[:cached_sql_count] += 1 if cached
-            page[:db_round_trips] += round_trips unless cached
-          end
+        def add_sql(
+          query,
+          elapsed_ms,
+          page,
+          params = nil,
+          skip_backtrace = false,
+          full_backtrace = false,
+          cached = false,
+          round_trips: 1
+        )
+          TimerStruct::Sql
+            .new(query, elapsed_ms, page, self, params, skip_backtrace, full_backtrace, cached)
+            .tap do |timer|
+              self[:sql_timings].push(timer)
+              timer[:parent_timing_id] = self[:id]
+              self[:has_sql_timings] = true
+              self[:sql_timings_duration_milliseconds] += elapsed_ms
+              page[:duration_milliseconds_in_sql] += elapsed_ms
+              page[:sql_count] += 1
+              page[:cached_sql_count] += 1 if cached
+              page[:db_round_trips] += round_trips unless cached
+            end
         end
 
         def move_sql(sql, destination)
@@ -134,25 +147,27 @@ module Rack
         end
 
         def add_custom(type, elapsed_ms, page, commands: 1)
-          TimerStruct::Custom.new(type, elapsed_ms, page, self).tap do |timer|
-            timer[:parent_timing_id] = self[:id]
+          TimerStruct::Custom
+            .new(type, elapsed_ms, page, self)
+            .tap do |timer|
+              timer[:parent_timing_id] = self[:id]
 
-            redis = type.to_s.casecmp?('redis')
-            timer[:commands] = commands if redis && commands != 1
-            count = timer[:commands] || 1
-            self[:custom_timings][type] ||= []
-            self[:custom_timings][type].push(timer)
+              redis = type.to_s.casecmp?("redis")
+              timer[:commands] = commands if redis && commands != 1
+              count = timer[:commands] || 1
+              self[:custom_timings][type] ||= []
+              self[:custom_timings][type].push(timer)
 
-            self[:custom_timing_stats][type] ||= { count: 0, duration: 0.0 }
-            self[:custom_timing_stats][type][:count]    += count
-            self[:custom_timing_stats][type][:duration] += elapsed_ms
+              self[:custom_timing_stats][type] ||= { count: 0, duration: 0.0 }
+              self[:custom_timing_stats][type][:count] += count
+              self[:custom_timing_stats][type][:duration] += elapsed_ms
 
-            page[:custom_timing_stats][type] ||= { count: 0, duration: 0.0 }
-            stats = page[:custom_timing_stats][type]
-            stats[:count] += count
-            stats[:duration] += elapsed_ms
-            stats[:round_trips] = stats[:round_trips].to_i + 1 if redis
-          end
+              page[:custom_timing_stats][type] ||= { count: 0, duration: 0.0 }
+              stats = page[:custom_timing_stats][type]
+              stats[:count] += count
+              stats[:duration] += elapsed_ms
+              stats[:round_trips] = stats[:round_trips].to_i + 1 if redis
+            end
         end
 
         def move_custom(type, custom, destination)
@@ -177,9 +192,10 @@ module Rack
 
         def record_time(milliseconds = nil)
           milliseconds ||= (Process.clock_gettime(Process::CLOCK_MONOTONIC) - @start) * 1000
-          self[:duration_milliseconds]                  = milliseconds
-          self[:is_trivial]                             = true if milliseconds < self[:trivial_duration_threshold_milliseconds]
-          self[:duration_without_children_milliseconds] = milliseconds - self[:children].sum(&:duration_ms)
+          self[:duration_milliseconds] = milliseconds
+          self[:is_trivial] = true if milliseconds < self[:trivial_duration_threshold_milliseconds]
+          self[:duration_without_children_milliseconds] = milliseconds -
+            self[:children].sum(&:duration_ms)
         end
 
         def adjust_depth

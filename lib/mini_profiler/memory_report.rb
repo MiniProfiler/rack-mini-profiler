@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'stringio'
+require "stringio"
 
 module Rack
   class MiniProfiler
@@ -11,7 +11,9 @@ module Rack
 
       class BoundedStringIO < StringIO
         def write(*args)
-          raise IOError, 'Memory report too large' if size + args.sum { |arg| arg.to_s.bytesize } > MAX_BYTES
+          if size + args.sum { |arg| arg.to_s.bytesize } > MAX_BYTES
+            raise IOError, "Memory report too large"
+          end
           super
         end
       end
@@ -22,18 +24,18 @@ module Rack
       end
 
       def self.options(env, async: false)
-        params = Rack::Utils.parse_nested_query(env['QUERY_STRING'])
-        ignore = params['memory_profiler_ignore_files']
-        allow = params['memory_profiler_allow_files']
+        params = Rack::Utils.parse_nested_query(env["QUERY_STRING"])
+        ignore = params["memory_profiler_ignore_files"]
+        allow = params["memory_profiler_allow_files"]
         return unless ignore.nil? || String === ignore
         return unless Array(allow).all? { |item| String === item }
 
         # Validate before starting the process-wide tracer.
         Regexp.new(ignore) if ignore
-        Regexp.new(Array(allow).join('|')) if allow
+        Regexp.new(Array(allow).join("|")) if allow
         options = { ignore_files: ignore, allow_files: allow }
-        if params.key?('memory_profiler_top')
-          top = Integer(params['memory_profiler_top'], 10)
+        if params.key?("memory_profiler_top")
+          top = Integer(params["memory_profiler_top"], 10)
           return unless top.positive?
           options[:top] = async ? [top, ASYNC_MAX_TOP].min : top
         end
@@ -50,16 +52,17 @@ module Rack
 
         phase = :setup
         begin
-          report = ::MemoryProfiler.report(options) do
-            phase = :app
-            begin
-              yield
-            rescue Exception
-              phase = :raised
-              raise
+          report =
+            ::MemoryProfiler.report(options) do
+              phase = :app
+              begin
+                yield
+              rescue Exception
+                phase = :raised
+                raise
+              end
+              phase = :collect
             end
-            phase = :collect
-          end
           phase = :done
           report
         rescue StandardError => e
@@ -87,7 +90,8 @@ module Rack
       end
 
       def self.valid?(text)
-        String === text && text.bytesize.between?(1, MAX_BYTES) && text.encoding == Encoding::UTF_8 && text.valid_encoding?
+        String === text && text.bytesize.between?(1, MAX_BYTES) &&
+          text.encoding == Encoding::UTF_8 && text.valid_encoding?
       end
     end
   end

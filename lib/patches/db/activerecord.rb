@@ -19,15 +19,19 @@ module Rack
         return log_without_miniprofiler(*args, **kwargs, &block) unless SqlPatches.should_measure?
 
         sql, name, binds = args
-        start            = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        rval             = log_without_miniprofiler(*args, **kwargs, &block)
+        start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        rval = log_without_miniprofiler(*args, **kwargs, &block)
 
         # Don't log schema queries if the option is set
         return rval if Rack::MiniProfiler.config.skip_schema_queries && name =~ (/SCHEMA/)
 
         elapsed_time = SqlPatches.elapsed_time(start)
-        Rack::MiniProfiler.record_sql(sql, elapsed_time, Rack::MiniProfiler.binds_to_params(binds),
-          round_trips: adapter_name == 'SQLite' ? 0 : 1)
+        Rack::MiniProfiler.record_sql(
+          sql,
+          elapsed_time,
+          Rack::MiniProfiler.binds_to_params(binds),
+          round_trips: adapter_name == "SQLite" ? 0 : 1,
+        )
         rval
       end
     end
@@ -39,7 +43,5 @@ module Rack
     end
   end
 
-  if defined?(::Rails)
-    insert_instrumentation
-  end
+  insert_instrumentation if defined?(::Rails)
 end

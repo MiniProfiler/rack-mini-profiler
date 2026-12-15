@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 $VERBOSE = true
-require 'webmock/rspec'
-require 'simplecov'
+require "webmock/rspec"
+require "simplecov"
 
 SimpleCov.start do
   add_filter "/spec/"
@@ -33,10 +33,9 @@ RSpec.configure do |config|
   config.run_all_when_everything_filtered = true
 end
 
-require 'rack-mini-profiler'
+require "rack-mini-profiler"
 
 module Process
-
   unless respond_to? :old_clock_gettime
     class << self
       alias_method :old_clock_gettime, :clock_gettime

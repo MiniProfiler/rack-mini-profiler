@@ -5,8 +5,8 @@ class ActiveRecord::Result
   def each(&blk)
     return each_without_profiling(&blk) unless defined?(@miniprofiler_sql_id)
 
-    start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    result       = each_without_profiling(&blk)
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = each_without_profiling(&blk)
     elapsed_time = SqlPatches.elapsed_time(start)
     @miniprofiler_sql_id.report_reader_duration(elapsed_time)
 
@@ -23,7 +23,7 @@ class ActiveRecord::ConnectionAdapters::OracleEnhancedAdapter
   end
 
   alias_method :exec_query_without_profiling, :exec_query
-  def exec_query(sql, name = 'SQL', binds = [])
+  def exec_query(sql, name = "SQL", binds = [])
     mp_profile_sql(sql, name) { exec_query_without_profiling(sql, name, binds) }
   end
 
@@ -40,17 +40,17 @@ class ActiveRecord::ConnectionAdapters::OracleEnhancedAdapter
   # See oracle-enhanced/lib/active_record/connection_adapters/oracle_enhanced_database_statements.rb:183
   # where the exec delete method is aliased in the same way. We just have to do it again here to make sure
   # the new exec_delete alias is linked to our profiling-enabled version.
-  alias :exec_delete :exec_update
+  alias exec_delete exec_update
 
   private
 
   def mp_profile_sql(sql, name, &blk)
     return yield unless mp_should_measure?(name)
 
-    start        = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    result       = yield
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = yield
     elapsed_time = SqlPatches.elapsed_time(start)
-    record       = ::Rack::MiniProfiler.record_sql(sql, elapsed_time)
+    record = ::Rack::MiniProfiler.record_sql(sql, elapsed_time)
 
     # Some queries return the row count as a Fixnum and will be frozen, don't save a record
     # for those.

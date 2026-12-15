@@ -1,21 +1,22 @@
 # frozen_string_literal: true
 
-require 'mini_profiler/agent/analysis'
+require "mini_profiler/agent/analysis"
 
 module Rack
   class MiniProfiler
     module Agent
       class Report
-        LIMITS = { 'summary' => 3072, 'default' => 24_576 }.freeze
+        LIMITS = { "summary" => 3072, "default" => 24_576 }.freeze
         HEADLINE_LIMIT = 512
-        TIMERS = '## Timers (self/total ms)'
+        TIMERS = "## Timers (self/total ms)"
 
         def initialize(page, detail:, more: nil)
           @page = page
           @detail = detail
-          @summary = detail == 'summary'
+          @summary = detail == "summary"
           @more = more
-          @custom = page[:custom_timing_stats].sort_by { |type, stats| [-stats[:duration], type.to_s] }
+          @custom =
+            page[:custom_timing_stats].sort_by { |type, stats| [-stats[:duration], type.to_s] }
           @headline = headline
           @data = Analysis.new(page[:root], summary: @summary)
         end
@@ -23,7 +24,7 @@ module Rack
         # Count the exact same chunks we will serve, before committing the HTTP
         # status. A truncated detailed download must never look like a success.
         def body(max_bytes:)
-          return [compact_report] unless @detail == 'high'
+          return [compact_report] unless @detail == "high"
 
           size = 0
           detailed do |chunk|
@@ -36,31 +37,31 @@ module Rack
         private
 
         def ms(value)
-          return '?' if value.nil?
-          return '<0.1' if value.positive? && value < 0.1
-          return '>-0.1' if value.negative? && value > -0.1
-          return format('%.3g', value) if value.abs >= 1e12
-          format('%.1f', value).delete_suffix('.0')
+          return "?" if value.nil?
+          return "<0.1" if value.positive? && value < 0.1
+          return ">-0.1" if value.negative? && value > -0.1
+          return format("%.3g", value) if value.abs >= 1e12
+          format("%.1f", value).delete_suffix(".0")
         end
 
         def clean(value)
-          Agent.utf8(value).gsub(/[[:cntrl:]\u2028\u2029]/, ' ')
+          Agent.utf8(value).gsub(/[[:cntrl:]\u2028\u2029]/, " ")
         end
 
         def clip(string, bytes, tail: false)
           return string if string.bytesize <= bytes
-          return '' if bytes < 3
+          return "" if bytes < 3
           length = bytes - 3
-          return '…' if length.zero?
+          return "…" if length.zero?
           if tail
-            '…' + string.byteslice(-length, length).scrub('')
+            "…" + string.byteslice(-length, length).scrub("")
           else
-            string.byteslice(0, length).scrub('') + '…'
+            string.byteslice(0, length).scrub("") + "…"
           end
         end
 
         def trips(count)
-          count ? " (#{quantity(count, 'round trip')})" : ''
+          count ? " (#{quantity(count, "round trip")})" : ""
         end
 
         def custom_row(type, stats)
@@ -68,21 +69,25 @@ module Rack
         end
 
         def headline
-          method = clip(clean(@page[:request_method] || '?'), 16)
+          method = clip(clean(@page[:request_method] || "?"), 16)
           path = clean(@page[:request_path]).split(/[?#]/, 2).first
-          path = '?' if path.nil? || path.empty?
+          path = "?" if path.nil? || path.empty?
           sql = @page[:sql_count].to_i
-          totals = "#{@page[:response_status] || '?'} #{ms(@page[:root][:duration_milliseconds])}ms | SQL #{sql}x"
+          totals =
+            "#{@page[:response_status] || "?"} #{ms(@page[:root][:duration_milliseconds])}ms | SQL #{sql}x"
           totals << " #{ms(@page[:duration_milliseconds_in_sql])}ms" if sql > 0
           cached = @page[:cached_sql_count].to_i
           counts = []
           counts << "#{cached} cached" if cached > 0
-          counts << quantity(@page[:db_round_trips], 'round trip') if sql > 0 && @page[:db_round_trips]
-          totals << " (#{counts.join(', ')})" unless counts.empty?
+          if sql > 0 && @page[:db_round_trips]
+            counts << quantity(@page[:db_round_trips], "round trip")
+          end
+          totals << " (#{counts.join(", ")})" unless counts.empty?
           # Keep Redis exchanges visible even when a long path crowds out custom timings.
           exchanges, remaining = @custom.partition { |_, stats| stats[:round_trips] }
           exchanges.each { |type, stats| totals << " | #{custom_row(type, stats)}" }
-          line = "#{method} #{clip(path, HEADLINE_LIMIT - method.bytesize - totals.bytesize - 32)} #{totals}"
+          line =
+            "#{method} #{clip(path, HEADLINE_LIMIT - method.bytesize - totals.bytesize - 32)} #{totals}"
           remaining.each_with_index do |(type, stats), i|
             part = " | #{custom_row(type, stats)}"
             if line.bytesize + part.bytesize + 24 > HEADLINE_LIMIT
@@ -96,28 +101,26 @@ module Rack
 
         def timer_row(timer, limit = nil)
           label = clean(timer.label)
-          suffix = timer.count > 1 ? " #{timer.count}x" : +''
+          suffix = timer.count > 1 ? " #{timer.count}x" : +""
           suffix << " #{ms(timer.elapsed)}/#{ms(timer.total)}"
           suffix << " (#{ms(timer.sql)} SQL)" if timer.sql > 0
-          suffix << ' [overlap]' if timer.elapsed < 0 || timer.sql > timer.elapsed
+          suffix << " [overlap]" if timer.elapsed < 0 || timer.sql > timer.elapsed
           label = clip(label, limit - suffix.bytesize - 3, tail: true) if limit
           "- #{label}#{suffix}\n"
         end
 
         def locations(group, limit)
           sites = group.sites.sort_by.with_index { |(_, count), i| [-count, i] }
-          if sites.empty?
-            return "  #{clip(clean(group.timer.label), limit - 3, tail: true)}\n"
-          end
-          output = +''
+          return "  #{clip(clean(group.timer.label), limit - 3, tail: true)}\n" if sites.empty?
+          output = +""
           sites.each_with_index do |(site, count), i|
-            prefix = !@summary && sites.size > 1 ? "#{count}x " : ''
+            prefix = !@summary && sites.size > 1 ? "#{count}x " : ""
             room = limit - output.bytesize - prefix.bytesize - 32
             break if i > 0 && (@summary || site.bytesize > room)
             output << "  #{prefix}#{clip(clean(site), room, tail: true)}\n"
           end
           left = sites.size - output.count("\n")
-          output = "#{output.chomp} (+#{left} #{left == 1 ? 'site' : 'sites'})\n" if left > 0
+          output = "#{output.chomp} (+#{left} #{left == 1 ? "site" : "sites"})\n" if left > 0
           output
         end
 
@@ -125,7 +128,7 @@ module Rack
           prefix = "- q#{group.id} #{group.count}x #{ms(group.elapsed)}ms"
           prefix << " max #{ms(group.max)}ms" if group.count > 1
           prefix << " (#{group.cached} cached)" if group.cached > 0
-          sites = index ? '' : locations(group, limit / 2)
+          sites = index ? "" : locations(group, limit / 2)
           room = limit - prefix.bytesize - sites.bytesize - 2
           label = clean(group.label(compact: @summary || index))
           label = clean(group.label(compact: true)) if label.bytesize > room && !@summary && !index
@@ -152,8 +155,8 @@ module Rack
             rows[item] = row(item, soft)
             remaining -= rows[item].bytesize
           end
-          link = @more ? "\nMore: #{@more}\n" : ''
-          link = '' if link.bytesize > remaining
+          link = @more ? "\nMore: #{@more}\n" : ""
+          link = "" if link.bytesize > remaining
           remaining -= link.bytesize
           rest.each do |item|
             next if rows.key?(item)
@@ -174,7 +177,7 @@ module Rack
           end
           text = @headline.dup
           append_section(text, TIMERS, timers, rows)
-          append_section(text, '## SQL', groups, rows)
+          append_section(text, "## SQL", groups, rows)
           text << link
         end
 
@@ -186,21 +189,23 @@ module Rack
           return if omitted.empty?
           duration = ms(omitted.sum(&:elapsed))
           if title == TIMERS
-            text << "- #{quantity(omitted.size, 'more timer')}: #{duration}ms self\n"
+            text << "- #{quantity(omitted.size, "more timer")}: #{duration}ms self\n"
           else
-            text << "- #{quantity(omitted.size, 'more group')}: #{quantity(omitted.sum(&:count), 'call')}, #{duration}ms\n"
+            text << "- #{quantity(omitted.size, "more group")}: #{quantity(omitted.sum(&:count), "call")}, #{duration}ms\n"
           end
         end
 
         def quantity(count, noun)
-          "#{count} #{noun}#{'s' unless count == 1}"
+          "#{count} #{noun}#{"s" unless count == 1}"
         end
 
         def detailed
           events = @data.events
           missing = events.count { |e| e.text.nil? }
           yield @headline
-          yield "SQL coverage: #{quantity(events.size, 'event')}, #{quantity(events.size - missing, 'statement')}, #{missing} unavailable\n"
+          yield(
+            "SQL coverage: #{quantity(events.size, "event")}, #{quantity(events.size - missing, "statement")}, #{missing} unavailable\n"
+          )
           yield "\n#{TIMERS}\n"
           @data.timers.each { |timer| yield timer_row(timer) }
           unless @custom.empty?
@@ -214,11 +219,14 @@ module Rack
           events.each_with_index do |event, i|
             # Start offsets can be slightly negative: the capture clock is
             # quantized to whole milliseconds before subtracting SQL duration.
-            offset = event.start ? format('%+.1fms', event.start.round(1) + 0.0).sub('.0ms', 'ms') : '?'
-            yield "### SQL #{i + 1} q#{event.group.id} | #{offset} #{ms(event.elapsed)}ms#{' cached' if event.cached} | #{clean(event.timer.label)}\n"
+            offset =
+              event.start ? format("%+.1fms", event.start.round(1) + 0.0).sub(".0ms", "ms") : "?"
+            yield(
+              "### SQL #{i + 1} q#{event.group.id} | #{offset} #{ms(event.elapsed)}ms#{" cached" if event.cached} | #{clean(event.timer.label)}\n"
+            )
             event.frames.each { |frame| yield "At: #{clean(frame)}\n" }
             yield "\n"
-            sql = event.text || 'SQL unavailable (redacted or not captured)'
+            sql = event.text || "SQL unavailable (redacted or not captured)"
             sql.each_line(chomp: true) do |line|
               safe = line.gsub(/[\x00-\x08\x0b-\x1f\u007f-\u009f]/) { |c| format('\\x%02x', c.ord) }
               yield "    #{safe}\n"

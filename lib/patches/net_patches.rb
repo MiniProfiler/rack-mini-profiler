@@ -1,13 +1,11 @@
 # frozen_string_literal: true
 
-if ENV['RACK_MINI_PROFILER_PATCH_NET_HTTP'] != 'false'
+if ENV["RACK_MINI_PROFILER_PATCH_NET_HTTP"] != "false"
   if (defined?(Net) && defined?(Net::HTTP))
     if defined?(Rack::MINI_PROFILER_PREPEND_NET_HTTP_PATCH)
       module NetHTTPWithMiniProfiler
         def request(request, *args, &block)
-          Rack::MiniProfiler.step("Net::HTTP #{request.method} #{request.path}") do
-            super
-          end
+          Rack::MiniProfiler.step("Net::HTTP #{request.method} #{request.path}") { super }
         end
       end
       Net::HTTP.prepend(NetHTTPWithMiniProfiler)

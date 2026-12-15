@@ -22,7 +22,7 @@ module Rack
         start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         result = yield
         elapsed = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start) * 1000
-        context.current_timer.add_custom('redis', elapsed, context.page_struct, commands: count)
+        context.current_timer.add_custom("redis", elapsed, context.page_struct, commands: count)
         result
       end
     end

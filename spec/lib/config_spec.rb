@@ -2,35 +2,32 @@
 
 module Rack
   describe MiniProfiler::Config do
-
-    describe '.default' do
+    describe ".default" do
       it 'has "enabled" set to true' do
         expect(MiniProfiler::Config.default.enabled).to be(true)
       end
     end
 
-    describe 'authorization_mode' do
-      before do
-        @config = MiniProfiler::Config.default
-      end
+    describe "authorization_mode" do
+      before { @config = MiniProfiler::Config.default }
 
-      it 'is :allow_all by default' do
+      it "is :allow_all by default" do
         expect(@config.authorization_mode).to be(:allow_all)
         expect(@config.authorization_required?).to be(false)
       end
 
-      it 'accepts symbol and string values for :allow_authorized and :allow_all' do
-        @config.authorization_mode = 'allow_authorized'
+      it "accepts symbol and string values for :allow_authorized and :allow_all" do
+        @config.authorization_mode = "allow_authorized"
         expect(@config.authorization_mode).to be(:allow_authorized)
         expect(@config.authorization_required?).to be(true)
 
-        @config.authorization_mode = 'allow_all'
+        @config.authorization_mode = "allow_all"
         expect(@config.authorization_mode).to be(:allow_all)
         expect(@config.authorization_required?).to be(false)
       end
 
       it 'is set to :allow_authorized when given :whitelist or "whitelist"' do
-        [:whitelist, 'whitelist'].each do |mode|
+        [:whitelist, "whitelist"].each do |mode|
           expect { @config.authorization_mode = mode }.to output(<<~DEP).to_stderr
             [DEPRECATION] `:whitelist` authorization mode is deprecated. Please use `:allow_authorized` instead.
           DEP
@@ -39,23 +36,23 @@ module Rack
         end
       end
 
-      it 'raises ArgumentError without mutating mode for unrecognized values' do
+      it "raises ArgumentError without mutating mode for unrecognized values" do
         @config.authorization_mode = :allow_authorized
 
-        [:unknown_mode, 'invalid', nil, false].each do |mode|
+        [:unknown_mode, "invalid", nil, false].each do |mode|
           expect { @config.authorization_mode = mode }.to raise_error(ArgumentError)
           expect(@config.authorization_mode).to be(:allow_authorized)
         end
       end
 
-      it 'normalizes and validates authorization_mode via merge!' do
+      it "normalizes and validates authorization_mode via merge!" do
         expect { @config.merge!(authorization_mode: :whitelist) }.to output(/deprecated/).to_stderr
         expect(@config.authorization_mode).to be(:allow_authorized)
 
-        @config.merge!('authorization_mode' => 'allow_all')
+        @config.merge!("authorization_mode" => "allow_all")
         expect(@config.authorization_mode).to be(:allow_all)
 
-        @config.merge!('authorization_mode' => 'allow_authorized')
+        @config.merge!("authorization_mode" => "allow_authorized")
         expect(@config.authorization_mode).to be(:allow_authorized)
 
         [:unknown_mode, nil, false].each do |invalid|
@@ -77,49 +74,51 @@ module Rack
         expect(@config.authorization_mode).to be(:allow_authorized)
       end
 
-      it 'normalizes authorization_mode via merge! on Config subclasses' do
+      it "normalizes authorization_mode via merge! on Config subclasses" do
         subclass = Class.new(MiniProfiler::Config)
         sub_config = subclass.default
-        sub_config.merge!(authorization_mode: 'allow_authorized')
+        sub_config.merge!(authorization_mode: "allow_authorized")
         expect(sub_config.authorization_mode).to be(:allow_authorized)
       end
 
-      it 'fails closed if authorization_mode is not explicitly :allow_all' do
+      it "fails closed if authorization_mode is not explicitly :allow_all" do
         expect(MiniProfiler::Config.new.authorization_required?).to be(true)
 
-        [:unexpected, nil, false, 'allow_all'].each do |raw_mode|
+        [:unexpected, nil, false, "allow_all"].each do |raw_mode|
           @config.instance_variable_set(:@authorization_mode, raw_mode)
           expect(@config.authorization_required?).to be(true)
         end
       end
     end
 
-    describe 'public_origin' do
-      before do
-        @config = MiniProfiler::Config.default
-      end
+    describe "public_origin" do
+      before { @config = MiniProfiler::Config.default }
 
-      it 'defaults to nil' do
+      it "defaults to nil" do
         expect(@config.public_origin).to be_nil
       end
 
-      it 'normalizes valid origin strings and allowlists' do
-        @config.public_origin = 'HTTPS://App.Example:443'
-        expect(@config.public_origin).to eq('https://app.example')
+      it "normalizes valid origin strings and allowlists" do
+        @config.public_origin = "HTTPS://App.Example:443"
+        expect(@config.public_origin).to eq("https://app.example")
 
-        @config.public_origin = 'http://app.example:80'
-        expect(@config.public_origin).to eq('http://app.example')
+        @config.public_origin = "http://app.example:80"
+        expect(@config.public_origin).to eq("http://app.example")
 
-        @config.public_origin = 'https://app.example:08443'
-        expect(@config.public_origin).to eq('https://app.example:8443')
+        @config.public_origin = "https://app.example:08443"
+        expect(@config.public_origin).to eq("https://app.example:8443")
 
-        @config.public_origin = 'https://app.example:0443'
-        expect(@config.public_origin).to eq('https://app.example')
+        @config.public_origin = "https://app.example:0443"
+        expect(@config.public_origin).to eq("https://app.example")
 
-        @config.public_origin = ['https://app.example:443', 'HTTPS://APP.EXAMPLE', 'http://[0:0:0:0:0:0:0:1]:3000']
-        expect(@config.public_origin).to eq(['https://app.example', 'http://[::1]:3000'])
+        @config.public_origin = [
+          "https://app.example:443",
+          "HTTPS://APP.EXAMPLE",
+          "http://[0:0:0:0:0:0:0:1]:3000",
+        ]
+        expect(@config.public_origin).to eq(["https://app.example", "http://[::1]:3000"])
 
-        cb = ->(_env) { 'https://app.example' }
+        cb = ->(_env) { "https://app.example" }
         @config.public_origin = cb
         expect(@config.public_origin).to eq(cb)
 
@@ -127,36 +126,39 @@ module Rack
         expect(@config.public_origin).to be_nil
       end
 
-      it 'rejects invalid origin values' do
+      it "rejects invalid origin values" do
         invalid = [
-          'javascript:alert(1)',
-          'https://app.example/path',
-          'https://app.example?x=1',
-          'https://app.example#frag',
-          'https://user@app.example',
-          '//app.example',
-          'https://app.example:0',
-          'https://app.example:70000',
-          'https://..',
-          'https://app..example',
-          'http://[::::]',
-          'http://[1234::5678::9]',
+          "javascript:alert(1)",
+          "https://app.example/path",
+          "https://app.example?x=1",
+          "https://app.example#frag",
+          "https://user@app.example",
+          "//app.example",
+          "https://app.example:0",
+          "https://app.example:70000",
+          "https://..",
+          "https://app..example",
+          "http://[::::]",
+          "http://[1234::5678::9]",
           [],
-          ['https://app.example', 'https://bad.example/path'],
-          123
+          %w[https://app.example https://bad.example/path],
+          123,
         ]
 
         invalid.each do |value|
-          expect { @config.public_origin = value }.to raise_error(ArgumentError), "expected #{value.inspect} to raise ArgumentError"
+          expect { @config.public_origin = value }.to raise_error(ArgumentError),
+          "expected #{value.inspect} to raise ArgumentError"
         end
       end
 
-      it 'validates public_origin via merge!' do
-        @config.merge!(public_origin: 'HTTPS://App.Example:8443')
-        expect(@config.public_origin).to eq('https://app.example:8443')
+      it "validates public_origin via merge!" do
+        @config.merge!(public_origin: "HTTPS://App.Example:8443")
+        expect(@config.public_origin).to eq("https://app.example:8443")
 
-        expect { @config.merge!(public_origin: 'https://bad.example/path') }.to raise_error(ArgumentError)
-        expect(@config.public_origin).to eq('https://app.example:8443')
+        expect { @config.merge!(public_origin: "https://bad.example/path") }.to raise_error(
+          ArgumentError,
+        )
+        expect(@config.public_origin).to eq("https://app.example:8443")
       end
     end
   end
