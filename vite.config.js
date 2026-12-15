@@ -19,7 +19,7 @@ const assetVersion = {
     writeFileSync('lib/mini_profiler/asset_version.rb', `# frozen_string_literal: true
 module Rack
   class MiniProfiler
-    ASSET_VERSION = '${md5(hashes.sort().join(''))}'
+    ASSET_VERSION = "${md5(hashes.sort().join(''))}"
   end
 end
 `);
