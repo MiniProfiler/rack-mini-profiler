@@ -185,11 +185,9 @@ module Rack
           attrs = storage_value(@attributes, {}.compare_by_identity)
           root = attrs['root']
           root['duration_milliseconds'] = 0 unless Numeric === root['duration_milliseconds']
-          if attrs['flamegraph']
-            attrs['request_path'] = '' if attrs['request_path'].nil?
-            # Never re-index a scrubbed or stringified identity as a different user.
-            attrs['user'] = nil unless Page.owner(self[:user])
-          end
+          attrs['request_path'] = '' if attrs['flamegraph'] && attrs['request_path'].nil?
+          # Never restore a scrubbed or stringified identity as a different owner.
+          attrs['user'] = nil unless Page.owner(self[:user])
           ::JSON.generate(attrs, max_nesting: STORAGE_MAX_NESTING)
         end
 

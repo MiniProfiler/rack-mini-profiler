@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- [FIX] Generate profile IDs from the OS random source instead of `Kernel#rand`. IDs are now 26 lowercase hex characters. Only the profile's owner can attach browser timings or mark a shared result viewed.
+
 - [FIX] Normalize and validate `authorization_mode` (accepting symbols and strings, raising `ArgumentError` for invalid values) in both `Config#authorization_mode=` and `Config#merge!`, and fail closed on authorization checks whenever the mode is not explicitly `:allow_all`.
 - [FIX] Require per-request authorization in `:allow_authorized` mode before returning `?pp=profile-gc`, `?pp=profile-memory`, or missing-gem responses. `?pp=enable` no longer re-enables a globally disabled profiler (`config.enabled = false`).
 - [ADDED] Find saved flamegraphs by request path at `/mini-profiler-resources/flamegraphs` with MemoryStore, FileStore or RedisStore. [#572](https://github.com/MiniProfiler/rack-mini-profiler/issues/572)

@@ -416,6 +416,8 @@ Rack::MiniProfiler.config.user_provider = Proc.new{ |env| CurrentUser.get(env) }
 
 The string this function returns should be unique for each user on the system (for anonymous you may need to fall back to ip address)
 
+The user provider separates each user's badge results, flamegraph history and memory reports. Saved results and flamegraphs are share links: any viewer who passes profiler authorization and has the profile ID can open `results?id=` or `flamegraph?id=`. IDs are random and hard to guess, but treat them, and the `x-miniprofiler-ids` header, like the profile contents. Only the profile's owner can attach browser timings or mark it viewed.
+
 ### Profiling specific methods
 
 You can increase the granularity of profiling by measuring the performance of specific methods. Add methods of interest to an initializer.

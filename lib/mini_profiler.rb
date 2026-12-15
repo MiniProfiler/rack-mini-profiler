@@ -40,8 +40,10 @@ module Rack
         !!defined?(Rack::MINI_PROFILER_ENABLE_RAILS_PATCHES)
       end
 
+      # Profile IDs are bearer handles for stored results, so draw them from
+      # the OS CSPRNG rather than the process-wide Mersenne Twister.
       def generate_id
-        rand(36**20).to_s(36)
+        Random.urandom(13).unpack1('H*')
       end
 
       def reset_config

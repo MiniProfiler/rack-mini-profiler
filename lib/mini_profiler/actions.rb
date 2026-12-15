@@ -289,7 +289,10 @@ module Rack
           user_info = ERB::Util.html_escape(user(env))
           return [404, {}, ["Request not found: #{id} - user #{user_info}"]]
         end
-        if !page_struct[:has_user_viewed] && !is_snapshot
+        # Shared links can be read by anyone with the ID, but only the profile's
+        # owner may attach client timings and mark it viewed.
+        if !page_struct[:has_user_viewed] && !is_snapshot &&
+            TimerStruct::Page.owner(user(env)) == TimerStruct::Page.owner(page_struct[:user])
           page_struct[:client_timings]  = TimerStruct::Client.init_from_form_data(env, page_struct)
           page_struct[:has_user_viewed] = true
           @storage.save(page_struct)

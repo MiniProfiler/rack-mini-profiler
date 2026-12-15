@@ -265,6 +265,45 @@ describe Rack::MiniProfiler do
       expect(storage.get_unviewed_ids(page[:user])).to be_empty
     end
 
+    it 'lets other users read a shared result but only the owner change its viewing state' do
+      owner = '198.51.100.1'
+      id = request('/books', 'REMOTE_ADDR' => owner)['x-miniprofiler-ids'].split(',').first
+      url = "#{results}?id=#{id}"
+      page = storage.load(id)
+      form = Rack::Utils.build_nested_query(clientPerformance: { timing: { navigationStart: '10' }, navigation: { redirect_count: '2' } })
+      headers = xhr.merge('HTTP_ACCEPT' => 'application/json', 'CONTENT_TYPE' => 'application/x-www-form-urlencoded')
+
+      other = request(url, headers, method: 'POST', input: form, 'REMOTE_ADDR' => '203.0.113.9')
+      expect(other.status).to eq(200)
+      expect(JSON.parse(other.body)).to include('id' => id, 'client_timings' => nil)
+      expect(request(url, 'REMOTE_ADDR' => '203.0.113.9').status).to eq(200)
+      expect(page[:has_user_viewed]).to be(false)
+      expect(storage.get_unviewed_ids(owner)).to eq([id])
+
+      mine = request(url, headers, method: 'POST', input: form, 'REMOTE_ADDR' => owner)
+      expect(JSON.parse(mine.body)['client_timings']['redirect_count']).to eq('2')
+      expect(page[:has_user_viewed]).to be(true)
+      expect(storage.get_unviewed_ids(owner)).to be_empty
+    end
+
+    it 'stores identities that cannot own a profile without an owner' do
+      [Object.new, "Jos\xC3\xA9".b, ' '].each do |user|
+        page = Rack::MiniProfiler::TimerStruct::Page.new(Rack::MockRequest.env_for('/'))
+        page[:user] = user
+        restored = Rack::MiniProfiler::TimerStruct::Page.from_storage_json(page.to_storage_json)
+        expect(Rack::MiniProfiler::TimerStruct::Page.owner(restored[:user])).to be_nil
+      end
+      page = Rack::MiniProfiler::TimerStruct::Page.new(Rack::MockRequest.env_for('/'))
+      page[:user] = 'José'
+      restored = Rack::MiniProfiler::TimerStruct::Page.from_storage_json(page.to_storage_json)
+      expect(restored[:user]).to eq('José')
+    end
+
+    it 'generates unpredictable hex profile IDs' do
+      expect(id).to match(/\A\h{26}\z/)
+      expect(described_class.generate_id).not_to eq(described_class.generate_id)
+    end
+
     it 'rejects invalid selectors before loading or reflecting input' do
       expect(storage).not_to receive(:load)
       expect(storage).not_to receive(:load_snapshot)
