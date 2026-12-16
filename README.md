@@ -109,7 +109,9 @@ GET /books 200 7.6ms | SQL 51x 0.3ms (0 round trips)
   sample.rb:204
 ```
 
-Timers are ranked by self time. SQL runs inside those timers, so don't add the two together. To compare the two pages from a terminal:
+Timers are ranked by self time. SQL runs inside those timers, so don't add the two together.
+
+Start the [demo server](#try-it-locally) with `bundle exec rackup -o 127.0.0.1` from `website/`, then compare the two pages in another terminal:
 
 ```sh
 curl -i 'http://127.0.0.1:9292/books?pp=agent'
