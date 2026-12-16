@@ -2,7 +2,7 @@
 
 module Rack
   class MiniProfiler
-    VERSION = "5.0.2"
+    VERSION = "6.0.0.pre1"
     SOURCE_CODE_URI = "https://github.com/MiniProfiler/rack-mini-profiler"
   end
 end

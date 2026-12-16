@@ -758,6 +758,8 @@ $zindex: 2147483640; // near 32bit max 2147483647
     th {
       position: sticky;
       top: 0;
+      // Rows use content-visibility, which paints them above an unstacked header.
+      z-index: 1;
     }
   }
 

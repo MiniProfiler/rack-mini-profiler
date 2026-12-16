@@ -1,7 +1,19 @@
 # CHANGELOG
 
-## Unreleased
+## 6.0.0.pre1 - 2026-12-17
 
+- [PERF] Cut the cost of SQL backtrace filtering by caching the filter configuration and the keep/drop decision per source file. With Rails defaults, profiling a page with 50 partials and 51 queries now adds about 4 ms instead of 13 ms.
+- [CHANGED] Rails apps now default `backtrace_includes` to `%r{\A/?(app|config|lib|test)}` instead of `%r{^/?(app|config|lib|test)}`. Both match the same frames for ordinary file paths; `\A` is much faster on long gem paths. Custom `^`-anchored patterns keep working.
+- [PERF] On Rails 7.1+, notification subscribers are skipped entirely for requests that are not being profiled. Partial render timing only inspects timings recorded during that render, removing the quadratic cost on pages with many partials.
+- [PERF] Speed up saving and loading stored profiles, N+1 detection, agent reports, script injection into large or many-chunk HTML responses, and profiler cookie parsing. Unprofiled PostgreSQL, MySQL2, Active Record, Net::HTTP and `profile_method` wrappers forward arguments without extra allocations.
+- [CHANGED] `RedisStore` samples snapshots with a per-process counter instead of a shared Redis counter, removing a Redis round trip from every request when `snapshot_every_n_requests` is set. Each process starts at a random point, so the overall rate stays one in N, but sampling is no longer exactly every Nth request across processes. The `-mini-profiler-snapshots-counter` key is no longer used.
+- [FIX] `profile_method` gives `foo?` and `foo!` their own aliases (`foo_with_mini_profiler?`, `foo_without_mini_profiler!`, …), so profiling `foo`, `foo?` and `foo!` on one class no longer overwrites each other. Update code that called the old shared aliases for punctuated methods directly.
+- [CHANGED] The SQL list renders large profiles progressively. Above 60 queries, rows are added in batches and syntax-highlighted as they scroll into view. Printing includes every row.
+- [CHANGED] The badge fetches at most four results at once and queues the rest.
+- [FIX] Inject the profiler into responses whose body yields frozen strings or reuses one mutable buffer, with a correct `Content-Length`.
+- [FIX] Profile requests whose path, query or application strings contain invalid UTF-8 instead of failing to save them.
+- [FIX] Use wall-clock time for auth token rotation and `RedisStore` unviewed-ID expiry so shared stores agree across hosts and reboots.
+- [FIX] Avoid the CGI loading warning on Ruby 4. [#679](https://github.com/MiniProfiler/rack-mini-profiler/pull/679)
 - [BREAKING CHANGE] Require Ruby 3.3 or later. rack-mini-profiler now only supports Ruby versions that have not reached end of life.
 - [FIX] Keep the profiling cookie when serving slow profiler assets in `:allow_authorized` mode. When issuing a new token for a cookie without a valid one, drop inherited overrides that increase SQL backtrace capture but keep profiling and SQL backtrace opt-outs.
 - [FIX] Send no-store, no-sniff, no-referrer and same-origin framing headers on profiler pages and reports. Preserve an app's stricter `X-Frame-Options: DENY` on text reports, and set `Vary` for negotiated results and live flamegraphs.
@@ -13,7 +25,6 @@
 - [BREAKING CHANGE] Remove the unused `TimerStruct::Client.init_instrumentation`, `TimerStruct::Client.instrument` and `Context#mpt_init`.
 - [FIX] Unconditionally HTML-escape all injected `<script id="mini-profiler">` attributes in a single pass, JSON/HTML-escape flamegraph page values, use query-only `?pp=help` links and mount-aware snapshot links, validate `SCRIPT_NAME`, `base_url_path`, and `assets_url` (requiring root-relative `/...` or explicit `http(s)://` URLs), and harden the browser UI against DOM clobbering (`#mini-profiler`, `#snapshots-data`, `#profiler-data`, `window.profiler`, `window.MiniProfiler`) and unsafe or `<base>`-redirected URLs.
 - [FIX] Generate profile IDs from the OS random source instead of `Kernel#rand`. IDs are now 26 lowercase hex characters. Only the profile's owner can attach browser timings or mark a shared result viewed.
-
 - [FIX] Normalize and validate `authorization_mode` (accepting symbols and strings, raising `ArgumentError` for invalid values) in both `Config#authorization_mode=` and `Config#merge!`, and fail closed on authorization checks whenever the mode is not explicitly `:allow_all`.
 - [FIX] Require per-request authorization in `:allow_authorized` mode before returning `?pp=profile-gc`, `?pp=profile-memory`, or missing-gem responses. `?pp=enable` no longer re-enables a globally disabled profiler (`config.enabled = false`).
 - [ADDED] Find saved flamegraphs by request path at `/mini-profiler-resources/flamegraphs` with MemoryStore, FileStore or RedisStore. [#572](https://github.com/MiniProfiler/rack-mini-profiler/issues/572)
@@ -40,7 +51,7 @@
 - [ADDED] Change session profiling and SQL backtrace settings or run reports from the **more** dialog without leaving the current page.
 - [ADDED] Copy SQL and full backtraces from the query list. Expand repeated backtrace frames on demand. Click the compact timing badge to inspect one request or expand a list with optional SQL and Redis counts. The timing popup groups its controls in one footer.
 - [BREAKING CHANGE] The Preact UI replaces the old HTML templates, `MiniProfiler.templates` and `vendor.js`. Check custom styles and overrides. The prebuilt assets target Chrome/Edge 111+, Firefox 114+ and Safari 16.4+. Rails apps using `assets_url` need a modern JavaScript compressor such as Terser instead of Uglifier. The gem does not require Node.js at runtime.
-- [BREAKING CHANGE] Replace `Marshal` with JSON serialization in `FileStore`, `RedisStore`, and `MemcacheStore`. Previously stored profiler pages, snapshots, and auth tokens are not migrated and will be ignored/replaced. `FileStore` now writes atomically under SHA-256 hashed filenames (mode `0600`), `RedisStore` namespaces page keys under `-page-`, and custom `Dalli::Client` instances passed to `MemcacheStore` must be configured with `serializer: Rack::MiniProfiler::MemcacheStore::RawSerializer`.
+- [BREAKING CHANGE] Replace `Marshal` with JSON serialization in `FileStore`, `RedisStore`, and `MemcacheStore`. Previously stored profiler pages, snapshots, and auth tokens are not migrated and will be ignored/replaced. `FileStore` now writes atomically under SHA-256 hashed filenames (mode `0600`), `RedisStore` stores pages under `<prefix>:page:<id>`, and custom `Dalli::Client` instances passed to `MemcacheStore` must be configured with `serializer: Rack::MiniProfiler::MemcacheStore::RawSerializer`.
 - [ADDED] `config.default_backtrace_level` (`:normal`, `:none` or `:full`) sets the backtrace level used when no `pp=*-backtrace` override is active. `pp=normal-backtrace` is now sticky when the default is not `:normal`.
 - [FIX] Profile PostgreSQL queries and prepared statements sent through `pg`’s asynchronous API. Time waits inside `pg` result reads and `Connection#block`; waits in pipeline mode are shown separately because a single wait can cover multiple statements.
 
