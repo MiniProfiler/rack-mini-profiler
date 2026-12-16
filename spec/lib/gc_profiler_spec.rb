@@ -149,4 +149,37 @@ describe Rack::MiniProfiler::GCProfiler do
       expect(body.closes).to eq(1)
     end
   end
+
+  describe "direct object analysis" do
+    before { require "objspace" }
+
+    it "analyzes strings, growth, and initial state without calling ObjectSpace._id2ref" do
+      existing = +"existing"
+      added_a = +"hello"
+      added_b = +"hello"
+      other = Object.new
+
+      ids_before = { existing.__id__ => existing }.compare_by_identity
+      ids_after = {
+        existing.__id__ => existing,
+        added_a.__id__ => added_a,
+        added_b.__id__ => added_b,
+        other.__id__ => other,
+      }.compare_by_identity
+
+      expect(ObjectSpace).not_to receive(:_id2ref)
+
+      expect(@profiler.analyze_strings(ids_before, ids_after)).to eq("hello" => 2)
+      new_count, new_bytes = @profiler.analyze_growth(ids_before, ids_after)
+      expect(new_count).to eq(3)
+      expect(new_bytes).to eq(
+        ObjectSpace.memsize_of(added_a) + ObjectSpace.memsize_of(added_b) +
+          ObjectSpace.memsize_of(other),
+      )
+
+      initial_count, initial_bytes = @profiler.analyze_initial_state(ids_before)
+      expect(initial_count).to eq(1)
+      expect(initial_bytes).to eq(ObjectSpace.memsize_of(existing))
+    end
+  end
 end

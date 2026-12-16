@@ -46,6 +46,16 @@ describe Rack::MiniProfiler::TimerStruct::Request do
     expect(@request.start).not_to be(0)
   end
 
+  it "reads CLOCK_MONOTONIC once during initialization" do
+    page = new_page
+    now = (page[:started] / 1000.0) + 0.025
+    expect(Process).to receive(:clock_gettime).with(Process::CLOCK_MONOTONIC).once.and_return(now)
+
+    req = described_class.new("step", page, nil)
+    expect(req.start).to eq(now)
+    expect(req.start_ms).to eq((now * 1000).to_i - page[:started])
+  end
+
   it "has a false HasSqlTimings attribute" do
     expect(@request[:has_sql_timings]).to be(false)
   end

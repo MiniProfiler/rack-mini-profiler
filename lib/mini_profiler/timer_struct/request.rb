@@ -11,8 +11,8 @@ module Rack
         attr_accessor :children_duration, :start, :parent
 
         def initialize(name, page, parent)
-          start_millis =
-            (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).to_i - page[:started]
+          now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          start_millis = (now * 1000).to_i - page[:started]
           depth = parent ? parent.depth + 1 : 0
           super(
             id: MiniProfiler.generate_id,
@@ -41,7 +41,7 @@ module Rack
             },
           )
           @children_duration = 0
-          @start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          @start = now
           @parent = parent
           @page = page
         end

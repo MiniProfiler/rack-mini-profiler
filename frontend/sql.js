@@ -40,14 +40,29 @@ function exclusiveIntervals(timing) {
 }
 
 function sqlGap(start, finish, steps) {
-  let topReason = null;
-  for (const { name, intervals } of steps) {
+  let topReason = steps.length ? { name: steps[0].name, duration: 0 } : null;
+  if (start >= finish) {
+    return { start, finish, duration: (finish - start).toFixed(2), topReason };
+  }
+  for (const { name, intervals, minStart, maxEnd } of steps) {
+    if (maxEnd <= start || minStart >= finish) continue;
+    let lo = 0;
+    if (intervals.length > 8) {
+      let hi = intervals.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (intervals[mid][1] <= start) lo = mid + 1;
+        else hi = mid;
+      }
+    }
     let duration = 0;
-    for (const [from, to] of intervals) {
+    for (let i = lo; i < intervals.length; i++) {
+      const [from, to] = intervals[i];
       if (from >= finish) break;
+      if (to <= start) continue;
       duration += Math.max(0, Math.min(finish, to) - Math.max(start, from));
     }
-    if (!topReason || duration > topReason.duration) {
+    if (duration > topReason.duration) {
       topReason = { name, duration };
     } else if (name === topReason.name) {
       topReason.duration += duration;
@@ -71,7 +86,13 @@ export function getSqlTimings(root) {
   const queries = [];
   const steps = [];
   function visit(timing) {
-    steps.push({ name: timing.name, intervals: exclusiveIntervals(timing) });
+    const intervals = exclusiveIntervals(timing);
+    steps.push({
+      name: timing.name,
+      intervals,
+      minStart: intervals.length ? intervals[0][0] : Infinity,
+      maxEnd: intervals.length ? intervals[intervals.length - 1][1] : -Infinity,
+    });
     for (const [index, query] of (timing.sql_timings ?? []).entries()) {
       queries.push({
         ...query,

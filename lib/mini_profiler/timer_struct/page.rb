@@ -38,7 +38,7 @@ module Rack
             hash = ::JSON.parse(raw, max_nesting: STORAGE_MAX_NESTING)
             return unless storage_page?(hash)
 
-            restore_page(restore_attributes(hash))
+            restore_page(restore_attributes!(hash))
           rescue ::JSON::ParserError, EncodingError
             nil
           end
@@ -74,6 +74,15 @@ module Rack
             attrs
           end
 
+          def restore_attributes!(hash)
+            attrs = symbolize_keys(hash)
+            attrs[:root] = restore_request!(attrs[:root]) if Hash === attrs[:root]
+            attrs[:client_timings] = symbolize_keys(attrs[:client_timings]) if Hash ===
+              attrs[:client_timings]
+            restore_timing_stats!(attrs)
+            attrs
+          end
+
           def restore_request(hash)
             return hash unless Hash === hash
 
@@ -93,11 +102,36 @@ module Rack
             request
           end
 
+          def restore_request!(hash)
+            return hash unless Hash === hash
+
+            request = symbolize_keys(hash)
+            if Array === request[:children]
+              request[:children].map! { |child| restore_request!(child) }
+            end
+            if Array === request[:sql_timings]
+              request[:sql_timings].map! { |timing| symbolize_keys(timing) }
+            end
+            if Hash === request[:custom_timings] && !request[:custom_timings].empty?
+              request[:custom_timings].each_value do |timings|
+                timings.map! { |timing| symbolize_keys(timing) } if Array === timings
+              end
+            end
+            restore_timing_stats!(request)
+            request
+          end
+
           def restore_timing_stats(attrs)
             if Hash === attrs[:custom_timing_stats]
               attrs[:custom_timing_stats] = attrs[:custom_timing_stats].transform_values do |stats|
                 symbolize_keys(stats)
               end
+            end
+          end
+
+          def restore_timing_stats!(attrs)
+            if Hash === attrs[:custom_timing_stats] && !attrs[:custom_timing_stats].empty?
+              attrs[:custom_timing_stats].transform_values! { |stats| symbolize_keys(stats) }
             end
           end
 
@@ -191,12 +225,24 @@ module Rack
         end
 
         def to_storage_json
-          attrs = storage_value(@attributes, {}.compare_by_identity)
+          if fast_storage_json?
+            begin
+              return ::JSON.generate(@attributes, max_nesting: STORAGE_MAX_NESTING)
+            rescue ::JSON::JSONError, EncodingError
+              # Fall back to sanitizing invalid encodings, non-finite floats, or cycles.
+            end
+          end
+
+          ancestors = {}.compare_by_identity
+          ancestors[self] = true
+          attrs = storage_value(@attributes, ancestors)
           root = attrs["root"]
           root["duration_milliseconds"] = 0 unless Numeric === root["duration_milliseconds"]
           attrs["request_path"] = "" if attrs["flamegraph"] && attrs["request_path"].nil?
-          # Never restore a scrubbed or stringified identity as a different owner.
-          attrs["user"] = nil unless Page.owner(self[:user])
+          # Always derive the stored owner from the canonical :user attribute so a
+          # conflicting "user" string key or scrubbed value cannot spoof ownership.
+          user = self[:user]
+          attrs["user"] = Page.owner(user) ? storage_value(user, {}.compare_by_identity) : nil
           ::JSON.generate(attrs, max_nesting: STORAGE_MAX_NESTING)
         end
 
@@ -205,7 +251,21 @@ module Rack
         end
 
         def to_json(*a)
-          generate_json
+          if a.empty?
+            generate_json
+          else
+            seen = Thread.current[:mp_page_json_seen]
+            return "null" if seen&.key?(self)
+
+            with_json_seen do
+              data = @attributes.slice(*attributes_to_serialize).merge(extra_json)
+              begin
+                data.to_json(*a)
+              rescue ::JSON::JSONError, EncodingError
+                sanitize_for_json(data).to_json(*a)
+              end
+            end
+          end
         end
 
         def to_browser_json
@@ -227,16 +287,156 @@ module Rack
 
         private
 
+        # Validate the entire graph without allocating before taking the direct
+        # JSON.generate path. Any non-standard object, non-finite float,
+        # Rational, BigDecimal, mixed key types, invalid encoding, custom timer
+        # subclass, nested Page, or cycle falls back to storage_value.
+        def fast_storage_json?
+          return false unless @attributes.instance_of?(Hash)
+
+          user = @attributes[:user]
+          unless user.nil?
+            return false unless user.instance_of?(String) || Integer === user || Symbol === user
+            return false unless Page.owner(user)
+          end
+          return false unless @attributes.key?(:user)
+          return false if @attributes[:flamegraph] && @attributes[:request_path].nil?
+
+          root = @attributes[:root]
+          return false unless trusted_timer_struct?(root) || root.instance_of?(Hash)
+          return false unless finite_storage_number?(root[:duration_milliseconds])
+
+          fast_storage_hash?(@attributes, 0, symbols_only: true)
+        end
+
+        def trusted_timer_struct?(value)
+          value.instance_of?(TimerStruct::Request) || value.instance_of?(TimerStruct::Sql) ||
+            value.instance_of?(TimerStruct::Custom) || value.instance_of?(TimerStruct::Client)
+        end
+
+        def finite_storage_number?(value)
+          Integer === value || (Float === value && value.finite?)
+        end
+
+        def fast_storage_value?(value, depth)
+          return false if depth > STORAGE_MAX_NESTING
+
+          case value
+          when Integer, TrueClass, FalseClass, NilClass
+            true
+          when Float
+            value.finite?
+          when String
+            utf8_storage_string?(value)
+          when Symbol
+            utf8_storage_symbol?(value)
+          when TimerStruct::Base
+            return false unless trusted_timer_struct?(value)
+            fast_storage_hash?(value.attributes, depth + 1, symbols_only: true)
+          when Hash
+            return false unless value.instance_of?(Hash)
+            fast_storage_hash?(value, depth + 1)
+          when Array
+            return false unless value.instance_of?(Array)
+            fast_storage_array?(value, depth + 1)
+          else
+            false
+          end
+        end
+
+        def fast_storage_hash?(hash, depth, symbols_only: false)
+          return false unless hash.instance_of?(Hash)
+          return true if hash.empty?
+
+          next_depth = depth + 1
+          return false if next_depth > STORAGE_MAX_NESTING
+
+          key_kind = nil
+          hash.each do |key, value|
+            if Symbol === key
+              return false unless utf8_storage_symbol?(key)
+              kind = :sym
+            elsif symbols_only
+              return false
+            elsif key.instance_of?(String)
+              return false unless utf8_storage_string?(key)
+              kind = :str
+            elsif Integer === key
+              kind = :int
+            else
+              return false
+            end
+
+            if key_kind.nil?
+              key_kind = kind
+            elsif key_kind != kind
+              # Mixed key types (e.g. :user and "user", or 1 and "1") can collide in JSON.
+              return false
+            end
+
+            return false unless fast_storage_value?(value, next_depth)
+          end
+          true
+        end
+
+        def fast_storage_array?(array, depth)
+          return true if array.empty?
+
+          next_depth = depth + 1
+          return false if next_depth > STORAGE_MAX_NESTING
+          # Fast C scan for homogeneous integer arrays such as StackProf raw samples.
+          return true if Integer === array[0] && array.all?(Integer)
+
+          array.each { |item| return false unless fast_storage_value?(item, next_depth) }
+          true
+        end
+
+        def utf8_storage_string?(value)
+          value.instance_of?(String) && (value.encoding == Encoding::UTF_8 || value.ascii_only?) &&
+            value.valid_encoding?
+        end
+
+        def utf8_storage_symbol?(value)
+          name = value.name
+          (name.encoding == Encoding::UTF_8 || name.ascii_only?) && name.valid_encoding?
+        end
+
         def generate_json(candidates = nil)
-          data = @attributes.slice(*attributes_to_serialize).merge(extra_json)
-          data[:n_plus_one] = candidates unless candidates.nil? || candidates.empty?
-          ::JSON.generate(data, max_nesting: STORAGE_MAX_NESTING)
-        rescue ::JSON::GeneratorError
-          # App-supplied strings (custom fields, SQL, step names) may still hold invalid bytes.
-          ::JSON.generate(
-            storage_value(data, {}.compare_by_identity),
-            max_nesting: STORAGE_MAX_NESTING,
-          )
+          return "null" if Thread.current[:mp_page_json_seen]&.key?(self)
+
+          with_json_seen do
+            data = @attributes.slice(*attributes_to_serialize).merge(extra_json)
+            data[:n_plus_one] = candidates unless candidates.nil? || candidates.empty?
+            begin
+              ::JSON.generate(data, max_nesting: STORAGE_MAX_NESTING)
+            rescue ::JSON::JSONError, EncodingError
+              # App-supplied strings (custom fields, SQL, step names) may still hold invalid bytes.
+              ::JSON.generate(sanitize_for_json(data), max_nesting: STORAGE_MAX_NESTING)
+            end
+          end
+        end
+
+        def with_json_seen
+          seen = Thread.current[:mp_page_json_seen]
+          created = seen.nil?
+          if created
+            seen = {}.compare_by_identity
+            Thread.current[:mp_page_json_seen] = seen
+          end
+          seen[self] = true
+          yield
+        ensure
+          if created
+            Thread.current[:mp_page_json_seen] = nil
+          else
+            seen.delete(self)
+          end
+        end
+
+        def sanitize_for_json(data)
+          ancestors = {}.compare_by_identity
+          ancestors[self] = true
+          storage_value(data, ancestors)
         end
 
         # Request-derived env strings can carry raw, invalid bytes from unauthenticated clients.
@@ -264,7 +464,13 @@ module Rack
           begin
             case value
             when TimerStruct::Base
-              storage_value(value.attributes, ancestors)
+              attrs =
+                if Page === value
+                  value.attributes.slice(*value.attributes_to_serialize).merge(value.extra_json)
+                else
+                  value.attributes
+                end
+              storage_value(attrs, ancestors)
             when Hash
               value.each_with_object({}) do |(key, item), hash|
                 hash[storage_string(key.to_s)] = storage_value(item, ancestors)

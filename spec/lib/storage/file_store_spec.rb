@@ -291,6 +291,35 @@ describe Rack::MiniProfiler::FileStore do
         @store.cleanup_cache
         expect(@store.get_unviewed_ids("alice")).to eq(["fresh"])
       end
+
+      it "serializes and deserializes JSON outside @timer_struct_lock" do
+        lock = @store.instance_variable_get(:@timer_struct_lock)
+        page = Rack::MiniProfiler::TimerStruct::Page.new({})
+        save_locked = nil
+        allow(page).to receive(:to_storage_json).and_wrap_original do |method, *args|
+          save_locked = lock.owned?
+          method.call(*args)
+        end
+
+        @store.save(page)
+        expect(save_locked).to be(false)
+
+        load_locked = nil
+        allow(Rack::MiniProfiler::TimerStruct::Page).to receive(
+          :from_storage_json,
+        ).and_wrap_original do |method, *args|
+          load_locked = lock.owned?
+          method.call(*args)
+        end
+
+        expect(@store.load(page[:id])[:id]).to eq(page[:id])
+        expect(load_locked).to be(false)
+      end
+
+      it "returns nil on cache miss without calling from_storage_json" do
+        expect(Rack::MiniProfiler::TimerStruct::Page).not_to receive(:from_storage_json)
+        expect(@store.load("does-not-exist")).to be_nil
+      end
     end
   end
 end

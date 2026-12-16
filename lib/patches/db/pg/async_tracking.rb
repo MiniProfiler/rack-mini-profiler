@@ -73,7 +73,7 @@ class SqlPatches
             next unless alias_unprepended_method(klass, original, name)
             klass.send(:private, original)
           end
-          patch.define_method(name, driver_wrapper(name, operation, original, prepend))
+          define_driver_wrapper(patch, name, operation, original, prepend)
         end
       end
       klass.prepend(patch) if prepend
@@ -88,44 +88,180 @@ class SqlPatches
       klass.define_method(alias_name, method) if method
     end
 
-    def self.driver_wrapper(name, operation, original, prepend)
-      reading_method = %i[read_one read_last wait].include?(operation)
-      plain_send = %i[send_sql send_prepared send_other].include?(operation)
-      discard = operation == :discard || operation == :discard_unnamed
-      sync_read = name == :sync_get_result
-      waiting_method = operation == :wait
-      wrapper =
-        proc do |*args, &block|
-          current = @miniprofiler_pg_async
-          io = @miniprofiler_pg_io
-          frozen = frozen?
-          if frozen || io || (reading_method && !current) ||
-               (
-                 !current && (!@prepare_map || @prepare_map.empty?) &&
-                   (discard || (plain_send && !PgAsyncTracking.measuring_context))
-               )
-            if io && !frozen && !waiting_method
-              # pg's Ruby get_result normally delegates once to sync_get_result.
-              # Other nested calls can send or consume results out of order.
-              @miniprofiler_pg_io = sync_read && io == :delegating ? :reading : :reentered
-            end
-            next prepend ? super(*args, &block) : __send__(original, *args, &block)
-          end
+    def self.define_driver_wrapper(patch, name, operation, original, prepend)
+      direct_call = !prepend && original.match?(/\A[a-z_][a-zA-Z0-9_]*\z/)
+      forward_call =
+        if prepend
+          "super(...)"
+        elsif direct_call
+          "#{original}(...)"
+        else
+          "__send__(#{original.inspect}, ...)"
+        end
 
-          PgAsyncTracking.instrument(self, name, operation, args, block) do |driver_block = block|
-            if prepend
-              super(*args, &driver_block)
+      io_guard =
+        if operation == :wait
+          "return #{forward_call} if @miniprofiler_pg_io || frozen? || !@miniprofiler_pg_async"
+        else
+          fast_condition =
+            case operation
+            when :read_one, :read_last, :discard
+              "frozen? || !@miniprofiler_pg_async"
+            when :discard_unnamed
+              "frozen? || (!@miniprofiler_pg_async && !@prepare_map&.key?(\"\"))"
+            when :send_sql
+              "frozen? || (!@miniprofiler_pg_async && !@prepare_map&.key?(\"\") && " \
+                "!::SqlPatches::PgAsyncTracking.measuring_context)"
+            when :send_prepared, :send_other
+              "frozen? || (!@miniprofiler_pg_async && !::SqlPatches::PgAsyncTracking.measuring_context)"
             else
-              __send__(original, *args, &driver_block)
+              "frozen?"
             end
+
+          if name == :sync_get_result
+            <<~RUBY
+              if (io = @miniprofiler_pg_io)
+                # pg's Ruby get_result normally delegates once to sync_get_result.
+                # Other nested calls can send or consume results out of order.
+                @miniprofiler_pg_io = io == :delegating ? :reading : :reentered unless frozen?
+                return #{forward_call}
+              end
+              return #{forward_call} if #{fast_condition}
+            RUBY
+          elsif operation == :discard_unnamed
+            <<~RUBY
+              if @miniprofiler_pg_io
+                @miniprofiler_pg_io = :reentered unless frozen?
+                return #{forward_call}
+              end
+              return #{forward_call} if frozen?
+              if !block_given? && !@miniprofiler_pg_async && !@prepare_map&.key?("")
+                begin
+                  return #{forward_call}
+                ensure
+                  @prepare_map.delete("") if @prepare_map && !frozen?
+                end
+              end
+            RUBY
+          elsif operation == :send_sql
+            <<~RUBY
+              if @miniprofiler_pg_io
+                @miniprofiler_pg_io = :reentered unless frozen?
+                return #{forward_call}
+              end
+              if #{fast_condition}
+                begin
+                  return #{forward_call}
+                ensure
+                  @prepare_map.delete("") if @prepare_map && !frozen?
+                end
+              end
+            RUBY
+          else
+            <<~RUBY
+              if @miniprofiler_pg_io
+                @miniprofiler_pg_io = :reentered unless frozen?
+                return #{forward_call}
+              end
+              return #{forward_call} if #{fast_condition}
+            RUBY
           end
-        end.ruby2_keywords
-      # pg supports using connections created in a non-main Ractor. The
-      # generated methods must work there even when no profiling is active.
-      Ractor.make_shareable(wrapper) if defined?(Ractor.make_shareable)
-      wrapper
+        end
+
+      invoke_with_block =
+        if prepend
+          "super(*args, **kwargs, &driver_block)"
+        elsif direct_call
+          "#{original}(*args, **kwargs, &driver_block)"
+        else
+          "__send__(#{original.inspect}, *args, **kwargs, &driver_block)"
+        end
+
+      slow_body =
+        case operation
+        when :read_one, :read_last
+          <<~RUBY
+            if block_given?
+              args, kwargs, block = ::SqlPatches::PgAsyncTracking.capture_args(...)
+              ::SqlPatches::PgAsyncTracking.instrument(
+                self,
+                #{name.inspect},
+                #{operation.inspect},
+                args,
+                block,
+              ) { |driver_block = block| #{invoke_with_block} }
+            else
+              ::SqlPatches::PgAsyncTracking.instrument(
+                self,
+                #{name.inspect},
+                #{operation.inspect},
+                nil,
+                nil,
+              ) { #{forward_call} }
+            end
+          RUBY
+        when :prepare, :close_prepared
+          <<~RUBY
+            if block_given?
+              args, kwargs, block = ::SqlPatches::PgAsyncTracking.capture_args(...)
+              ::SqlPatches::PgAsyncTracking.instrument(
+                self,
+                #{name.inspect},
+                #{operation.inspect},
+                args,
+                block,
+              ) { |driver_block = block| #{invoke_with_block} }
+            else
+              ::SqlPatches::PgAsyncTracking.instrument(
+                self,
+                #{name.inspect},
+                #{operation.inspect},
+                ::SqlPatches::PgAsyncTracking.positional_args(...),
+                nil,
+              ) { #{forward_call} }
+            end
+          RUBY
+        when :send_sql, :send_prepared, :send_prepare, :send_close
+          <<~RUBY
+            ::SqlPatches::PgAsyncTracking.instrument(
+              self,
+              #{name.inspect},
+              #{operation.inspect},
+              ::SqlPatches::PgAsyncTracking.positional_args(...),
+              nil,
+            ) { #{forward_call} }
+          RUBY
+        else
+          <<~RUBY
+            ::SqlPatches::PgAsyncTracking.instrument(
+              self,
+              #{name.inspect},
+              #{operation.inspect},
+              nil,
+              nil,
+            ) { #{forward_call} }
+          RUBY
+        end
+
+      # Define regular methods instead of closures so the fast path forwards
+      # arguments without allocating and remains shareable across Ractors.
+      patch.module_eval(<<~RUBY, __FILE__, __LINE__ + 1)
+        # frozen_string_literal: true
+        def #{name}(...)
+          #{io_guard}
+          #{slow_body}
+        end
+      RUBY
     end
-    private_class_method :driver_wrapper
+    private_class_method :define_driver_wrapper
+
+    def self.positional_args(*args, **, &)
+      args
+    end
+
+    def self.capture_args(*args, **kwargs, &block)
+      [args, kwargs, block]
+    end
 
     def self.instrument(connection, name, operation, args, block, &driver)
       case operation

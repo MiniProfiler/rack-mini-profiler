@@ -1,3 +1,4 @@
+import { Fragment } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { formatDuration } from './format.js';
 import { decodeCommand, formatParameters, getSqlTimings, renderExecuteType } from './sql.js';
@@ -73,7 +74,10 @@ function highlightedSql(sql) {
 }
 
 function QueryRow({ query }) {
-  const command = query.formatted_command_string && decodeCommand(query.formatted_command_string);
+  const { command, highlighted } = useMemo(() => {
+    const decoded = query.formatted_command_string && decodeCommand(query.formatted_command_string);
+    return { command: decoded, highlighted: decoded ? highlightedSql(decoded) : null };
+  }, [query.formatted_command_string]);
   const sql = useRef(null);
   const trace = useRef(null);
   const [expanded, setExpanded] = useState(false);
@@ -112,7 +116,7 @@ function QueryRow({ query }) {
           {query.cached && <span class="cached"> [CACHE] </span>}
           {command ? (
             <pre class="prettyprint lang-sql">
-              <code><span ref={sql}>{highlightedSql(command)}</span>; {formatParameters(query.parameters)}</code>
+              <code><span ref={sql}>{highlighted}</span>; {formatParameters(query.parameters)}</code>
             </pre>
           ) : <i>Query redacted</i>}
           {backtrace && (
@@ -146,6 +150,13 @@ export function Queries({ page, full, selection, onClose }) {
   const container = useRef(null);
   const queries = useMemo(() => getSqlTimings(page.root), [page.root]);
   const [showTrivial, setShowTrivial] = useState(false);
+  const rows = useMemo(() => queries.map(query => (
+    <Fragment key={query.query_key}>
+      <Gap gap={query.prevGap} />
+      <QueryRow query={query} />
+      {query.nextGap && <Gap gap={query.nextGap} />}
+    </Fragment>
+  )), [queries]);
 
   useLayoutEffect(() => {
     if (!selection) return;
@@ -184,15 +195,7 @@ export function Queries({ page, full, selection, onClose }) {
               </th>
             </tr>
           </thead>
-          <tbody>
-            {queries.map(query => (
-              <>
-                <Gap gap={query.prevGap} />
-                <QueryRow query={query} />
-                {query.nextGap && <Gap gap={query.nextGap} />}
-              </>
-            ))}
-          </tbody>
+          <tbody>{rows}</tbody>
         </table>
         <p class="profiler-trivial-gap-container">
           <button type="button" class="profiler-action profiler-toggle-trivial-gaps" aria-pressed={showTrivial}

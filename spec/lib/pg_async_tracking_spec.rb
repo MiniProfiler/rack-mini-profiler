@@ -305,4 +305,324 @@ describe SqlPatches::PgAsyncTracking do
     connection.responses = [result_class.new(PG::PGRES_TUPLES_OK), nil]
     expect(result_sql(connection.get_result)).to be_nil
   end
+
+  [false, true].each do |use_prepend|
+    context "fast-path and wrapper behavior (prepend: #{use_prepend})" do
+      let(:full_driver) do
+        Class.new do
+          attr_accessor :responses, :encoding
+
+          def enter_pipeline_mode = nil
+          def exit_pipeline_mode = nil
+          def reset = nil
+          def discard_results = true
+          def exec(_sql, *_rest) = :exec_ok
+          def exec_params(_sql, _params = nil) = :exec_params_ok
+          def exec_prepared(_name, _params = nil) = :exec_prepared_ok
+          def send_query(_sql) = nil
+          def send_query_params(_sql, _params = nil) = nil
+          def send_query_prepared(_name, _params = nil) = nil
+          def send_prepare(_name, _sql) = nil
+          def send_describe_prepared(_name) = nil
+
+          def client_encoding=(value)
+            @encoding = value
+          end
+
+          def prepare(_name, _sql)
+            result = responses.shift
+            block_given? ? yield(result) : result
+          end
+
+          def get_result(&block)
+            sync_get_result(&block)
+          end
+
+          def sync_get_result
+            response = responses.shift
+            result = response.respond_to?(:call) ? response.call : response
+            block_given? && result ? yield(result) : result
+          end
+
+          def get_last_result
+            response = responses.shift
+            response.respond_to?(:call) ? response.call : response
+          end
+        end
+      end
+      let(:conn) { full_driver.new }
+
+      before { described_class.install(full_driver, prepend: use_prepend) }
+
+      it "bypasses instrumentation for unprofiled queries when named statements are cached" do
+        conn.responses = [result_class.new(PG::PGRES_COMMAND_OK)]
+        conn.prepare("a1", query_a)
+
+        expect(conn.instance_variable_get(:@prepare_map)).to eq("a1" => query_a)
+        expect(described_class).not_to receive(:instrument)
+
+        expect(conn.exec_prepared("a1", [])).to eq(:exec_prepared_ok)
+        expect(conn.exec_params(query_b, [])).to eq(:exec_params_ok)
+        expect(conn.exec(query_b)).to eq(:exec_ok)
+        expect(conn.discard_results).to eq(true)
+        conn.client_encoding = "UTF8"
+        expect(conn.encoding).to eq("UTF8")
+        expect(conn.send_query_params(query_b, [])).to be_nil
+        expect(conn.send_query_prepared("a1", [])).to be_nil
+        expect(conn.send_describe_prepared("a1")).to be_nil
+      end
+
+      it "clears a cached unnamed prepared statement on unprofiled discard_unnamed and send_sql, then takes fast path" do
+        conn.responses = [
+          result_class.new(PG::PGRES_COMMAND_OK),
+          result_class.new(PG::PGRES_COMMAND_OK),
+        ]
+        conn.prepare("a1", query_a)
+        conn.prepare("", query_b)
+        expect(conn.instance_variable_get(:@prepare_map)).to eq("a1" => query_a, "" => query_b)
+
+        instrument_calls = []
+        allow(described_class).to receive(:instrument).and_wrap_original do |m, *args, &blk|
+          instrument_calls << [args[1], args[2]]
+          m.call(*args, &blk)
+        end
+
+        # :discard and :send_prepared still bypass even when "" is cached
+        expect(conn.exec_prepared("a1", [])).to eq(:exec_prepared_ok)
+        expect(conn.send_query_prepared("a1", [])).to be_nil
+        expect(instrument_calls).to eq([])
+
+        # :discard_unnamed clears "" while preserving named statement "a1"
+        expect(conn.exec_params("SELECT 3", [])).to eq(:exec_params_ok)
+        expect(instrument_calls).to eq([%i[exec_params discard_unnamed]])
+        expect(conn.instance_variable_get(:@prepare_map)).to eq("a1" => query_a)
+
+        # Subsequent :discard_unnamed takes the fast path
+        instrument_calls.clear
+        expect(conn.exec_params("SELECT 4", [])).to eq(:exec_params_ok)
+        expect(instrument_calls).to eq([])
+
+        # Re-cache "" and verify :send_sql clears it once then takes the fast path
+        conn.responses = [result_class.new(PG::PGRES_COMMAND_OK)]
+        conn.prepare("", query_b)
+        expect(conn.instance_variable_get(:@prepare_map)).to eq("a1" => query_a, "" => query_b)
+
+        instrument_calls.clear
+        expect(conn.send_query_params("SELECT 5", [])).to be_nil
+        expect(instrument_calls).to eq([%i[send_query_params send_sql]])
+        expect(conn.instance_variable_get(:@prepare_map)).to eq("a1" => query_a)
+
+        instrument_calls.clear
+        expect(conn.send_query_params("SELECT 6", [])).to be_nil
+        expect(instrument_calls).to eq([])
+      end
+
+      it "tracks prepare and get_result when blocks are passed and sync_get_result delegates" do
+        context
+        conn.responses = [result_class.new(PG::PGRES_COMMAND_OK)]
+        yielded_prepare = nil
+        ret =
+          conn.prepare("stmt1", query_a) do |res|
+            yielded_prepare = res
+            :prep_block
+          end
+        expect(ret).to eq(:prep_block)
+        expect(yielded_prepare.result_status).to eq(PG::PGRES_COMMAND_OK)
+        expect(conn.instance_variable_get(:@prepare_map)).to eq("stmt1" => query_a)
+
+        conn.send_query_prepared("stmt1", [])
+        conn.responses = [result_class.new(PG::PGRES_TUPLES_OK), nil]
+        yielded_result = nil
+        got =
+          conn.get_result do |res|
+            yielded_result = res
+            :read_block
+          end
+        expect(got).to eq(:read_block)
+        expect(result_sql(yielded_result)).to eq(query_a)
+        expect(conn.get_result).to be_nil
+      end
+
+      it "does not mutate instance variables on a frozen connection" do
+        context
+        conn.responses = [result_class.new(PG::PGRES_TUPLES_OK)]
+        conn.freeze
+        ivars = conn.instance_variables
+        expect(conn.exec_params(query_a, [])).to eq(:exec_params_ok)
+        expect(conn.send_query_params(query_a, [])).to be_nil
+        expect(conn.instance_variables).to eq(ivars)
+      end
+
+      it "supports unprofiled fast-path and pipeline operations inside a non-main Ractor" do
+        skip "Ractor not supported" unless defined?(Ractor)
+
+        klass = full_driver
+        result_cls = result_class
+        status_ok = PG::PGRES_TUPLES_OK
+        worker =
+          Ractor.new(klass, result_cls, status_ok) do |driver_klass, res_cls, ok|
+            c = driver_klass.new
+            c.responses = [res_cls.new(ok), nil]
+            e1 = c.exec_prepared("a1", [])
+            e2 = c.exec_params("SELECT 1", [])
+            c.enter_pipeline_mode
+            c.send_query_params("SELECT 2", [])
+            res = c.get_last_result
+            c.exit_pipeline_mode
+            [e1, e2, res.result_status]
+          end
+
+        out = worker.respond_to?(:value) ? worker.value : worker.take
+        expect(out).to eq([:exec_prepared_ok, :exec_params_ok, PG::PGRES_TUPLES_OK])
+      end
+
+      it "forwards keyword-only and mixed positional/keyword arguments on fast and slow paths" do
+        kw_driver =
+          Class.new do
+            attr_reader :calls
+
+            def initialize
+              @calls = []
+            end
+
+            def exec_params(*args, **kwargs)
+              @calls << [:exec_params, args, kwargs]
+              :ok
+            end
+
+            def prepare(name, sql, **kwargs)
+              @calls << [:prepare, [name, sql], kwargs]
+              Struct.new(:result_status).new(PG::PGRES_COMMAND_OK)
+            end
+
+            def send_query_params(*args, **kwargs)
+              @calls << [:send_query_params, args, kwargs]
+              nil
+            end
+
+            def pipeline_status
+              PG::PQ_PIPELINE_OFF
+            end
+          end
+
+        described_class.install(kw_driver, prepend: use_prepend)
+        driver = kw_driver.new
+
+        driver.exec_params("SELECT $1", [1], format: 1)
+        driver.exec_params(only_kw: true)
+        driver.prepare("s1", "SELECT 1", opt: :v)
+        context
+        driver.send_query_params("SELECT $1", [2], format: 0)
+
+        expect(driver.calls).to eq(
+          [
+            [:exec_params, ["SELECT $1", [1]], { format: 1 }],
+            [:exec_params, [], { only_kw: true }],
+            [:prepare, ["s1", "SELECT 1"], { opt: :v }],
+            [:send_query_params, ["SELECT $1", [2]], { format: 0 }],
+          ],
+        )
+      end
+
+      it "prevents stale unnamed SQL attribution when an unprofiled send with named cache re-enters prepare('')" do
+        reentrant_driver =
+          Class.new do
+            attr_accessor :responses, :on_send
+
+            def initialize
+              @responses = []
+            end
+
+            def prepare(_name, _sql)
+              @responses.shift
+            end
+
+            def send_query(sql)
+              @on_send&.call(self, sql)
+              nil
+            end
+
+            def send_query_prepared(_name, _params = nil)
+              nil
+            end
+
+            def get_result
+              @responses.shift
+            end
+
+            def pipeline_status
+              PG::PQ_PIPELINE_OFF
+            end
+          end
+
+        described_class.install(reentrant_driver, prepend: use_prepend)
+        driver = reentrant_driver.new
+        driver.responses = [result_class.new(PG::PGRES_COMMAND_OK)]
+        driver.prepare("a1", query_a)
+
+        # Unprofiled send_query with named statement cached re-enters prepare("") before returning
+        driver.responses = [result_class.new(PG::PGRES_COMMAND_OK)]
+        driver.on_send = ->(c, _sql) { c.prepare("", query_b) }
+        driver.send_query("SELECT 99")
+        driver.on_send = nil
+
+        # A subsequent profiled send_query_prepared("") must not receive stale query_b attribution
+        context
+        driver.send_query_prepared("", [])
+        driver.responses = [result_class.new(PG::PGRES_TUPLES_OK), nil]
+        res = driver.get_result
+        expect(result_sql(res)).to eq("")
+        expect(driver.instance_variable_get(:@prepare_map)).to eq("a1" => query_a)
+      end
+
+      it "preserves an unnamed statement prepared inside an unprofiled exec result block" do
+        block_driver =
+          Class.new do
+            attr_accessor :responses
+
+            def initialize
+              @responses = []
+            end
+
+            def exec(_sql)
+              res = @responses.shift
+              yield(res) if block_given?
+              res
+            end
+
+            def prepare(_name, _sql)
+              @responses.shift
+            end
+
+            def send_query_prepared(_name, _params = nil)
+              nil
+            end
+
+            def get_result
+              @responses.shift
+            end
+
+            def pipeline_status
+              PG::PQ_PIPELINE_OFF
+            end
+          end
+
+        described_class.install(block_driver, prepend: use_prepend)
+        driver = block_driver.new
+        driver.responses = [
+          result_class.new(PG::PGRES_TUPLES_OK),
+          result_class.new(PG::PGRES_COMMAND_OK),
+        ]
+
+        driver.exec("SELECT 1") { |_res| driver.prepare("", query_b) }
+
+        # Start profiling: the unnamed statement prepared inside the exec block must stay mapped
+        context
+        driver.send_query_prepared("", [])
+        driver.responses = [result_class.new(PG::PGRES_TUPLES_OK), nil]
+        res = driver.get_result
+        expect(result_sql(res)).to eq(query_b)
+      end
+    end
+  end
 end

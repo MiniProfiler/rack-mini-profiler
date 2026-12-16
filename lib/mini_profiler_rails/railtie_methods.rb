@@ -13,25 +13,96 @@ module Rack::MiniProfilerRailsMethods
     node[:start_milliseconds] -= duration_ms
     node.record_time(duration_ms)
 
+    node_id = node[:id]
+
     children_duration = 0
-    to_be_moved = { requests: [], sql: [], custom: {} }
-    current.children.each do |child|
-      next if child == node
-      if should_move?(child, node)
-        to_be_moved[:requests] << child
+    children = current[:children]
+    node_children = node[:children]
+    moved_children =
+      children.reject! do |child|
+        next false if child.equal?(node) || !should_move?(child, node)
+
         children_duration += child[:duration_milliseconds]
+        node_children << child
+        child[:parent_timing_id] = node_id
+        child.parent = node
+        child.adjust_depth
+        true
       end
+    if moved_children
+      current[:has_children] = !children.empty?
+      node[:has_children] = true
     end
     node[:duration_without_children_milliseconds] = duration_ms - children_duration
-    to_be_moved[:requests].each { |req| current.move_child(req, node) }
 
-    current.sql_timings.each { |sql| to_be_moved[:sql] << sql if should_move?(sql, node) }
-    to_be_moved[:sql].each { |sql| current.move_sql(sql, node) }
+    sql_timings = current[:sql_timings]
+    unless sql_timings.empty?
+      node_sql = node[:sql_timings]
+      moved_sql_duration = 0
+      moved_sql =
+        sql_timings.reject! do |sql|
+          next false unless should_move?(sql, node)
 
-    current.custom_timings.each do |type, timings|
-      to_be_moved[:custom] = []
-      timings.each { |custom| to_be_moved[:custom] << custom if should_move?(custom, node) }
-      to_be_moved[:custom].each { |custom| current.move_custom(type, custom, node) }
+          moved_sql_duration += sql[:duration_milliseconds]
+          node_sql << sql
+          sql[:parent_timing_id] = node_id
+          sql.parent = node
+          true
+        end
+      if moved_sql
+        current[:has_sql_timings] = !sql_timings.empty?
+        current[:sql_timings_duration_milliseconds] -= moved_sql_duration
+        node[:has_sql_timings] = true
+        node[:sql_timings_duration_milliseconds] += moved_sql_duration
+      end
+    end
+
+    custom_timings = current[:custom_timings]
+    unless custom_timings.empty?
+      current_stats = current[:custom_timing_stats]
+      node_custom_timings = node[:custom_timings]
+      node_custom_stats = node[:custom_timing_stats]
+      empty_types = nil
+
+      custom_timings.each do |type, timings|
+        moved_count = 0
+        moved_duration = 0.0
+        dest_timings = nil
+
+        moved_custom =
+          timings.reject! do |custom|
+            next false unless should_move?(custom, node)
+
+            dest_timings ||= (node_custom_timings[type] ||= [])
+            dest_timings << custom
+            custom[:parent_timing_id] = node_id
+            custom.parent = node
+            moved_count += custom[:commands] || 1
+            moved_duration += custom[:duration_milliseconds]
+            true
+          end
+
+        next unless moved_custom
+
+        if timings.empty?
+          (empty_types ||= []) << type
+        else
+          stats = current_stats[type]
+          stats[:count] -= moved_count
+          stats[:duration] -= moved_duration
+        end
+
+        dest_stats = (node_custom_stats[type] ||= { count: 0, duration: 0.0 })
+        dest_stats[:count] += moved_count
+        dest_stats[:duration] += moved_duration
+      end
+
+      if empty_types
+        empty_types.each do |type|
+          custom_timings.delete(type)
+          current_stats.delete(type)
+        end
+      end
     end
   end
 

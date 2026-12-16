@@ -311,4 +311,72 @@ describe Rack::MiniProfiler::RedisStore do
       expect(redis.zrange(store.send(:group_snapshot_zset_key, "group1"), 0, -1)).to eq([])
     end
   end
+
+  describe "script caching and unviewed batching" do
+    it "handles mixed TTLs and empty arrays in set_all_unviewed without Lua scripting" do
+      base_time = 1_700_000_000.0
+      allow(store).to receive(:wall_time).and_return(base_time)
+
+      page = page_structs.first
+      store.save(page)
+      store.send(:redis).set("#{store.prefix}:page:no-ttl", "payload")
+
+      expect(store.send(:redis)).not_to receive(:eval)
+      expect(store.send(:redis)).not_to receive(:evalsha)
+
+      store.set_unviewed("u", page[:id])
+      expect(store.get_unviewed_ids("u")).to eq([page[:id]])
+
+      store.set_all_unviewed("u", [page[:id], "no-ttl", "missing"])
+      expect(store.get_unviewed_ids("u")).to contain_exactly(page[:id], "no-ttl")
+
+      store.set_all_unviewed("u", [])
+      expect(store.get_unviewed_ids("u")).to eq([])
+    end
+
+    it "uses cached Lua scripts via evalsha with NOSCRIPT fallback for snapshots" do
+      redis = store.send(:redis)
+      eval_calls = 0
+      allow(redis).to receive(:eval).and_wrap_original do |method, *args, **kwargs|
+        eval_calls += 1
+        method.call(*args, **kwargs)
+      end
+
+      page1, page2 = page_structs
+      page1[:root].record_time(10.0)
+      page2[:root].record_time(20.0)
+      store.save(page1)
+      store.save(page2)
+
+      # Cold cache triggers NOSCRIPT fallback to eval; subsequent call hits evalsha directly.
+      redis.script(:flush)
+      eval_calls = 0
+      store.push_snapshot(page1, "g1", config)
+      expect(eval_calls).to eq(1)
+      store.push_snapshot(page2, "g1", config)
+      expect(eval_calls).to eq(1)
+
+      redis.script(:flush)
+      eval_calls = 0
+      expect(store.fetch_snapshots_overview["g1"][:snapshots_count]).to eq(2)
+      expect(eval_calls).to eq(1)
+      expect(store.fetch_snapshots_overview["g1"][:snapshots_count]).to eq(2)
+      expect(eval_calls).to eq(1)
+
+      redis.script(:flush)
+      eval_calls = 0
+      redis.hset(store.send(:group_snapshot_hash_key, "g1"), page1[:id], "{")
+      store.fetch_snapshots_group("g1")
+      expect(eval_calls).to eq(1)
+      redis.hset(store.send(:group_snapshot_hash_key, "g1"), page2[:id], "{")
+      store.fetch_snapshots_group("g1")
+      expect(eval_calls).to eq(1)
+    end
+
+    it "returns an empty overview without evaluating Lua when no snapshot groups exist" do
+      expect(store.send(:redis)).not_to receive(:evalsha)
+      expect(store.send(:redis)).not_to receive(:eval)
+      expect(store.fetch_snapshots_overview).to eq({})
+    end
+  end
 end

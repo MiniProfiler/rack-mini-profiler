@@ -59,15 +59,36 @@ module Rack
 
       def set_unviewed(user, id)
         key = user_key(user)
-        add_unviewed_id(key, id)
-        redis.expire(key, @expires_in_seconds)
+        ttl = redis.ttl(prefixed_id(id))
+        now = wall_time
+        redis.pipelined do |pipe|
+          if ttl >= 0
+            pipe.zadd(key, now + ttl, id)
+          elsif ttl == -1
+            pipe.zadd(key, now + @expires_in_seconds, id)
+          end
+          pipe.expire(key, @expires_in_seconds)
+        end
       end
 
       def set_all_unviewed(user, ids)
         key = user_key(user)
-        redis.del(key)
-        ids.each { |id| add_unviewed_id(key, id) }
-        redis.expire(key, @expires_in_seconds)
+        return redis.del(key) if ids.empty?
+
+        ttls = redis.pipelined { |pipe| ids.each { |id| pipe.ttl(prefixed_id(id)) } }
+        now = wall_time
+        redis.pipelined do |pipe|
+          pipe.del(key)
+          ids.each_with_index do |id, i|
+            ttl = ttls[i]
+            if ttl >= 0
+              pipe.zadd(key, now + ttl, id)
+            elsif ttl == -1
+              pipe.zadd(key, now + @expires_in_seconds, id)
+            end
+          end
+          pipe.expire(key, @expires_in_seconds)
+        end
       end
 
       def set_viewed(user, id)
@@ -77,8 +98,13 @@ module Rack
       # Remove expired ids from the unviewed sorted set and return the remaining ids
       def get_unviewed_ids(user)
         key = user_key(user)
-        redis.zremrangebyscore(key, "-inf", wall_time)
-        redis.zrevrangebyscore(key, "+inf", "-inf")
+        now = wall_time
+        _, ids =
+          redis.pipelined do |pipe|
+            pipe.zremrangebyscore(key, "-inf", now)
+            pipe.zrevrangebyscore(key, "+inf", "-inf")
+          end
+        ids
       end
 
       def diagnostics(user)
@@ -147,6 +173,60 @@ unviewed_ids: #{get_unviewed_ids(user)}
           )
       end
 
+      PUSH_SNAPSHOT_LUA = <<~LUA
+        local group_zset_key = KEYS[1]
+        local group_hash_key = KEYS[2]
+        local overview_zset_key = KEYS[3]
+
+        local id = ARGV[1]
+        local score = tonumber(ARGV[2])
+        local group_name = ARGV[3]
+        local per_group_limit = tonumber(ARGV[4])
+        local groups_limit = tonumber(ARGV[5])
+        local prefix = ARGV[6]
+        local bytes = ARGV[7]
+
+        local current_group_score = redis.call("ZSCORE", overview_zset_key, group_name)
+        if current_group_score == false or score > tonumber(current_group_score) then
+          redis.call("ZADD", overview_zset_key, score, group_name)
+        end
+
+        local do_save = true
+        local overview_size = redis.call("ZCARD", overview_zset_key)
+        while (overview_size > groups_limit) do
+          local lowest_group = redis.call("ZRANGE", overview_zset_key, 0, 0)[1]
+          redis.call("ZREM", overview_zset_key, lowest_group)
+          if lowest_group == group_name then
+            do_save = false
+          else
+            local lowest_group_zset_key = prefix .. "-mp-group-snapshot-zset-key-" .. lowest_group
+            local lowest_group_hash_key = prefix .. "-mp-group-snapshot-hash-key-" .. lowest_group
+            redis.call("DEL", lowest_group_zset_key, lowest_group_hash_key)
+          end
+          overview_size = overview_size - 1
+        end
+
+        if do_save then
+          redis.call("ZADD", group_zset_key, score, id)
+          local group_size = redis.call("ZCARD", group_zset_key)
+          while (group_size > per_group_limit) do
+            local lowest_snapshot_id = redis.call("ZRANGE", group_zset_key, 0, 0)[1]
+            redis.call("ZREM", group_zset_key, lowest_snapshot_id)
+            if lowest_snapshot_id == id then
+              do_save = false
+            else
+              redis.call("HDEL", group_hash_key, lowest_snapshot_id)
+            end
+            group_size = group_size - 1
+          end
+          if do_save then
+            redis.call("HSET", group_hash_key, id, bytes)
+          end
+        end
+      LUA
+
+      PUSH_SNAPSHOT_LUA_SHA = Digest::SHA1.hexdigest(PUSH_SNAPSHOT_LUA)
+
       def push_snapshot(page_struct, group_name, config)
         group_zset_key = group_snapshot_zset_key(group_name)
         group_hash_key = group_snapshot_hash_key(group_name)
@@ -159,63 +239,25 @@ unviewed_ids: #{get_unviewed_ids(user)}
         groups_limit = config.max_snapshot_groups.to_s
         bytes = page_struct.to_storage_json
 
-        lua = <<~LUA
-          local group_zset_key = KEYS[1]
-          local group_hash_key = KEYS[2]
-          local overview_zset_key = KEYS[3]
-
-          local id = ARGV[1]
-          local score = tonumber(ARGV[2])
-          local group_name = ARGV[3]
-          local per_group_limit = tonumber(ARGV[4])
-          local groups_limit = tonumber(ARGV[5])
-          local prefix = ARGV[6]
-          local bytes = ARGV[7]
-
-          local current_group_score = redis.call("ZSCORE", overview_zset_key, group_name)
-          if current_group_score == false or score > tonumber(current_group_score) then
-            redis.call("ZADD", overview_zset_key, score, group_name)
-          end
-
-          local do_save = true
-          local overview_size = redis.call("ZCARD", overview_zset_key)
-          while (overview_size > groups_limit) do
-            local lowest_group = redis.call("ZRANGE", overview_zset_key, 0, 0)[1]
-            redis.call("ZREM", overview_zset_key, lowest_group)
-            if lowest_group == group_name then
-              do_save = false
-            else
-              local lowest_group_zset_key = prefix .. "-mp-group-snapshot-zset-key-" .. lowest_group
-              local lowest_group_hash_key = prefix .. "-mp-group-snapshot-hash-key-" .. lowest_group
-              redis.call("DEL", lowest_group_zset_key, lowest_group_hash_key)
-            end
-            overview_size = overview_size - 1
-          end
-
-          if do_save then
-            redis.call("ZADD", group_zset_key, score, id)
-            local group_size = redis.call("ZCARD", group_zset_key)
-            while (group_size > per_group_limit) do
-              local lowest_snapshot_id = redis.call("ZRANGE", group_zset_key, 0, 0)[1]
-              redis.call("ZREM", group_zset_key, lowest_snapshot_id)
-              if lowest_snapshot_id == id then
-                do_save = false
-              else
-                redis.call("HDEL", group_hash_key, lowest_snapshot_id)
-              end
-              group_size = group_size - 1
-            end
-            if do_save then
-              redis.call("HSET", group_hash_key, id, bytes)
-            end
-          end
-        LUA
-        redis.eval(
-          lua,
+        cached_redis_eval(
+          PUSH_SNAPSHOT_LUA,
+          PUSH_SNAPSHOT_LUA_SHA,
           keys: [group_zset_key, group_hash_key, overview_zset_key],
           argv: [id, score, group_name, per_group_limit, groups_limit, @prefix, bytes],
         )
       end
+
+      FETCH_SNAPSHOTS_OVERVIEW_LUA = <<~LUA
+        local metadata = {}
+        for i, k in ipairs(KEYS) do
+          local best = redis.call("ZRANGE", k, 0, 0, "WITHSCORES")[2]
+          local count = redis.call("ZCARD", k)
+          metadata[i] = {best, count}
+        end
+        return metadata
+      LUA
+
+      FETCH_SNAPSHOTS_OVERVIEW_LUA_SHA = Digest::SHA1.hexdigest(FETCH_SNAPSHOTS_OVERVIEW_LUA)
 
       def fetch_snapshots_overview
         overview_zset_key = snapshot_overview_zset_key
@@ -224,16 +266,15 @@ unviewed_ids: #{get_unviewed_ids(user)}
             .zrange(overview_zset_key, 0, -1, withscores: true)
             .map { |(name, worst_score)| [name, { worst_score: worst_score }] }
 
+        return {} if groups.empty?
+
         prefixed_group_names = groups.map { |(group_name, _)| group_snapshot_zset_key(group_name) }
-        metadata = redis.eval(<<~LUA, keys: prefixed_group_names)
-          local metadata = {}
-          for i, k in ipairs(KEYS) do
-            local best = redis.call("ZRANGE", k, 0, 0, "WITHSCORES")[2]
-            local count = redis.call("ZCARD", k)
-            metadata[i] = {best, count}
-          end
-          return metadata
-        LUA
+        metadata =
+          cached_redis_eval(
+            FETCH_SNAPSHOTS_OVERVIEW_LUA,
+            FETCH_SNAPSHOTS_OVERVIEW_LUA_SHA,
+            keys: prefixed_group_names,
+          )
         groups.each.with_index do |(_, hash), index|
           best, count = metadata[index]
           hash[:best_score] = best.to_f
@@ -270,16 +311,28 @@ unviewed_ids: #{get_unviewed_ids(user)}
         page
       end
 
-      private
-
-      def add_unviewed_id(key, id)
-        ttl = redis.ttl(prefixed_id(id))
-        if ttl >= 0
-          redis.zadd(key, wall_time + ttl, id)
-        elsif ttl == -1
-          redis.zadd(key, wall_time + @expires_in_seconds, id)
+      CLEANUP_CORRUPT_SNAPSHOTS_LUA = <<~LUA
+        local group_hash_key = KEYS[1]
+        local group_zset_key = KEYS[2]
+        local overview_zset_key = KEYS[3]
+        local group_name = ARGV[1]
+        for i = 2, #ARGV do
+          local k = ARGV[i]
+          redis.call("HDEL", group_hash_key, k)
+          redis.call("ZREM", group_zset_key, k)
         end
-      end
+        if redis.call("ZCARD", group_zset_key) == 0 then
+          redis.call("ZREM", overview_zset_key, group_name)
+          redis.call("DEL", group_hash_key, group_zset_key)
+        else
+          local worst_score = tonumber(redis.call("ZRANGE", group_zset_key, -1, -1, "WITHSCORES")[2])
+          redis.call("ZADD", overview_zset_key, worst_score, group_name)
+        end
+      LUA
+
+      CLEANUP_CORRUPT_SNAPSHOTS_LUA_SHA = Digest::SHA1.hexdigest(CLEANUP_CORRUPT_SNAPSHOTS_LUA)
+
+      private
 
       def user_key(user)
         "#{@prefix}-#{user}-v2"
@@ -338,26 +391,9 @@ unviewed_ids: #{get_unviewed_ids(user)}
         group_hash_key = group_snapshot_hash_key(group_name)
         group_zset_key = group_snapshot_zset_key(group_name)
         overview_zset_key = snapshot_overview_zset_key
-        lua = <<~LUA
-          local group_hash_key = KEYS[1]
-          local group_zset_key = KEYS[2]
-          local overview_zset_key = KEYS[3]
-          local group_name = ARGV[1]
-          for i = 2, #ARGV do
-            local k = ARGV[i]
-            redis.call("HDEL", group_hash_key, k)
-            redis.call("ZREM", group_zset_key, k)
-          end
-          if redis.call("ZCARD", group_zset_key) == 0 then
-            redis.call("ZREM", overview_zset_key, group_name)
-            redis.call("DEL", group_hash_key, group_zset_key)
-          else
-            local worst_score = tonumber(redis.call("ZRANGE", group_zset_key, -1, -1, "WITHSCORES")[2])
-            redis.call("ZADD", overview_zset_key, worst_score, group_name)
-          end
-        LUA
-        redis.eval(
-          lua,
+        cached_redis_eval(
+          CLEANUP_CORRUPT_SNAPSHOTS_LUA,
+          CLEANUP_CORRUPT_SNAPSHOTS_LUA_SHA,
           keys: [group_hash_key, group_zset_key, overview_zset_key],
           argv: [group_name, *corrupt_snapshots_ids],
         )

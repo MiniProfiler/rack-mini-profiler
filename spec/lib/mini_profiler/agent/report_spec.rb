@@ -200,6 +200,16 @@ RSpec.describe Rack::MiniProfiler::Agent::Report do
     expect(renderer.body(max_bytes: text.bytesize - 1)).to be_nil
   end
 
+  it "builds high-detail chunks in a single pass over detailed" do
+    3.times { |i| record("SELECT * FROM books WHERE id = #{i}", start: i, frame: "app/a.rb:1") }
+    renderer = described_class.new(page, detail: "high")
+    expect(renderer).to receive(:detailed).once.and_call_original
+    body = renderer.body(max_bytes: 32 * 1024 * 1024)
+    expect(body).to be_a(Enumerator)
+    text = body.to_a.join
+    expect(text.scan(/^### SQL /).size).to eq(3)
+  end
+
   it "keeps cheap repetitions and hot groups despite a large tail of distinct shapes and paths" do
     12.times { record("SELECT x FROM repeated", ms: 0.001) }
     50.times { record("SELECT x FROM cached", cached: true, ms: 0.001) }

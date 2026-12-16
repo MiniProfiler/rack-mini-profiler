@@ -200,7 +200,8 @@ module Rack
       client_settings = ClientSettings.new(env, @storage, start)
 
       status = headers = body = nil
-      path = env["PATH_INFO"].sub("//", "/")
+      path = env["PATH_INFO"]
+      path = path.sub("//", "/") if path.include?("//")
 
       # Someone (e.g. Rails engine) could change the SCRIPT_NAME so we save it
       env["RACK_MINI_PROFILER_ORIGINAL_SCRIPT_NAME"] = ENV["PASSENGER_BASE_URI"] ||
@@ -490,8 +491,20 @@ module Rack
     end
 
     def matches_action?(action, env)
-      env["QUERY_STRING"] =~ /#{@config.profile_parameter}=#{action}/ ||
-        env["HTTP_X_RACK_MINI_PROFILER"] == action
+      return true if env["HTTP_X_RACK_MINI_PROFILER"] == action
+
+      qs = env["QUERY_STRING"]
+      return false if qs.nil? || qs.empty?
+
+      param = @config.profile_parameter
+      if param == "pp"
+        return false unless qs.include?("pp=")
+      else
+        param_str = param.to_s
+        return false unless qs.include?(param_str)
+      end
+
+      qs.include?("#{param}=#{action}")
     end
 
     def action_parameters(env)
@@ -528,7 +541,11 @@ module Rack
       # Redirects and errors have stored profiles, but never get the badge.
       return if status >= 300
 
-      headers["x-miniprofiler-ids"] = ids_comma_separated(env) if headers.is_a?(Hash)
+      ids_header = nil
+      if headers.is_a?(Hash)
+        ids_header = ids_comma_separated(env)
+        headers["x-miniprofiler-ids"] = ids_header
+      end
 
       if current.inject_js && content_type =~ %r{text/html}
         # Inserting bytes into an already transfer-encoded body would invalidate
@@ -555,11 +572,23 @@ module Rack
         end
         body.close if body.respond_to? :close
 
-        target_index =
-          chunks.rindex { |chunk| chunk.rindex(%r{</body>}i) || chunk.rindex(%r{</html>}i) }
-        script = get_profile_script(env, headers, absolute_urls: absolute_urls) if target_index
+        target_index = nil
+        insert_index = nil
+        (chunks.length - 1).downto(0) do |i|
+          chunk = chunks[i]
+          if (pos = chunk.rindex(%r{</body>}i) || chunk.rindex(%r{</html>}i))
+            target_index = i
+            insert_index = pos
+            break
+          end
+        end
+        if target_index
+          script = get_profile_script(env, headers, absolute_urls: absolute_urls, ids: ids_header)
+        end
         chunks.each_with_index do |fragment, index|
-          response.write(index == target_index ? inject(fragment, script) : fragment)
+          response.write(
+            index == target_index ? inject(fragment, script, index: insert_index) : fragment,
+          )
         end
         response.finish
       else
@@ -567,9 +596,9 @@ module Rack
       end
     end
 
-    def inject(fragment, script = nil)
+    def inject(fragment, script = nil, index: nil)
       # find explicit or implicit body
-      index = fragment.rindex(%r{</body>}i) || fragment.rindex(%r{</html>}i)
+      index ||= fragment.rindex(%r{</body>}i) || fragment.rindex(%r{</html>}i)
       if index
         script ||= yield
         # if for whatever crazy reason we dont get a utf string,

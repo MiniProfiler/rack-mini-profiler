@@ -42,12 +42,16 @@ module Rack
             end
           end
 
+        EMPTY_ARRAY = [].freeze
+
         attr_reader :timers, :events, :groups
 
         def initialize(root, summary: false)
           @events = []
           @by_path = {}
+          @frames_cache = {}
           visit(root, [])
+          @frames_cache = nil
           @timers = @by_path.values.sort_by.with_index { |t, i| [-t.elapsed, i] }
           label_timers(summary)
           @events = @events.sort_by.with_index { |e, i| [e.start || Float::INFINITY, i] }
@@ -74,7 +78,8 @@ module Rack
         SQL_ESCAPE = Regexp.union(SQL_ENTITIES.keys)
 
         def self.decode_sql(text)
-          Agent.utf8(text).gsub(SQL_ESCAPE, SQL_ENTITIES)
+          utf8 = Agent.utf8(text)
+          utf8.include?("&") ? utf8.gsub(SQL_ESCAPE, SQL_ENTITIES) : utf8
         end
 
         def self.frames(trace, limit: 3)
@@ -110,13 +115,15 @@ module Rack
           node[:sql_timings]&.each do |sql|
             text = sql[:formatted_command_string]
             text = Analysis.decode_sql(text) if text
+            trace = sql[:stack_trace_snippet]
+            frames = trace ? (@frames_cache[trace] ||= Analysis.frames(trace)) : EMPTY_ARRAY
             @events << Event.new(
               timer,
               sql[:start_milliseconds],
               sql[:duration_milliseconds].to_f,
               sql[:cached],
               text,
-              Analysis.frames(sql[:stack_trace_snippet]),
+              frames,
             )
           end
           children.each do |child|
@@ -151,8 +158,9 @@ module Rack
 
         def group_events
           groups = {}
+          shapes = Hash.new { |cache, text| cache[text] = SqlShape.parse(text) }
           events.each do |event|
-            shape = SqlShape.parse(event.text) if event.text
+            shape = shapes[event.text] if event.text
             key =
               if shape
                 [:sql, shape.key]
@@ -174,7 +182,7 @@ module Rack
                 Hash.new(0),
                 event.text.nil?,
               )
-            group.add(event, shape ? shape.arities : [])
+            group.add(event, shape ? shape.arities : EMPTY_ARRAY)
           end
           groups.values.sort_by { |g| [-g.elapsed, g.id] }
         end

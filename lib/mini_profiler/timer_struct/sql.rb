@@ -7,6 +7,21 @@ module Rack
     # Timing system for a SQL query
     module TimerStruct
       class Sql < TimerStruct::Base
+        # Matches start-anchored path prefix regexes (e.g. Rails' %r{^/?(app|config|lib|test)})
+        # that can only match literal path characters before the first ":" separator.
+        SAFE_PATH_ATOM = %r{(?:[A-Za-z0-9_/\-]|\\[/.\-_])\??}
+        SAFE_PATH_GROUP = /\((?:\?:)?#{SAFE_PATH_ATOM}+(?:\|#{SAFE_PATH_ATOM}+)*\)\??/
+        START_ANCHORED_PATH_RE = /\A(?:\^|\\A)(?:#{SAFE_PATH_ATOM}|#{SAFE_PATH_GROUP})+\z/
+        # Strict allowlist for path-only ignore prefiltering: prefix-monotonic
+        # patterns (no end anchors, word boundaries, lookarounds, possessive
+        # quantifiers, backreferences, or ":" separators) so any match on
+        # frame.path is guaranteed to also match frame.to_s.
+        SAFE_IGNORE_PATH_RE = /\A(?:\^|\\A)?(?:#{SAFE_PATH_ATOM}|#{SAFE_PATH_GROUP})+\z/
+        private_constant :SAFE_PATH_ATOM,
+                         :SAFE_PATH_GROUP,
+                         :START_ANCHORED_PATH_RE,
+                         :SAFE_IGNORE_PATH_RE
+
         attr_accessor :parent
 
         def initialize(
@@ -20,8 +35,17 @@ module Rack
           cached = false
         )
           stack_trace = nil
-          unless skip_backtrace || duration_ms < Rack::MiniProfiler.config.backtrace_threshold_ms
-            stack_trace = format_backtrace(Kernel.caller, full_backtrace)
+          unless skip_backtrace
+            config = Rack::MiniProfiler.config
+            unless duration_ms < config.backtrace_threshold_ms
+              if full_backtrace
+                stack_trace = format_full_backtrace(Kernel.caller)
+              else
+                options = backtrace_filter_options(config)
+                backtrace = options[5] || options[6] ? Kernel.caller_locations : Kernel.caller
+                stack_trace = format_filtered_backtrace(backtrace, *options)
+              end
+            end
           end
 
           @parent = parent
@@ -31,7 +55,7 @@ module Rack
               duration_ms
           super(
             execute_type: 3, # TODO
-            formatted_command_string: query ? ERB::Util.html_escape(query) : nil,
+            formatted_command_string: query ? escape_sql(query) : nil,
             stack_trace_snippet: stack_trace,
             start_milliseconds: start_millis,
             duration_milliseconds: duration_ms,
@@ -68,7 +92,7 @@ module Rack
           # Redacted snapshots do not have a query to relabel.
           return if self[:formatted_command_string].nil?
 
-          self[:formatted_command_string] = ERB::Util.html_escape(query)
+          self[:formatted_command_string] = escape_sql(query)
         end
 
         def trim_binds(binds)
@@ -92,6 +116,13 @@ module Rack
 
         private
 
+        # Under Rails, ERB::Util.html_escape returns an ActiveSupport::SafeBuffer
+        # (a String subclass). Convert to a plain String so storage fast paths apply.
+        def escape_sql(query)
+          escaped = ERB::Util.html_escape(query)
+          escaped.instance_of?(String) ? escaped : String.new(escaped)
+        end
+
         def add_duration(elapsed_ms)
           self[:duration_milliseconds] += elapsed_ms
           @parent[:sql_timings_duration_milliseconds] += elapsed_ms
@@ -99,24 +130,123 @@ module Rack
         end
 
         def format_backtrace(backtrace, full_backtrace)
-          config = Rack::MiniProfiler.config
-          backtrace.each_with_object("".dup) do |frame, stack_trace|
-            line = frame.to_s
-            unless full_backtrace
-              line = line.gsub(config.backtrace_remove, "") if config.backtrace_remove
-              if config.backtrace_includes &&
-                   config.backtrace_includes.none? { |regex| line =~ regex }
-                next
-              end
-              if config.backtrace_ignores && config.backtrace_ignores.any? { |regex| line =~ regex }
-                next
-              end
-            end
-            stack_trace << line << "\n"
-          end
+          return format_full_backtrace(backtrace) if full_backtrace
+
+          format_filtered_backtrace(backtrace, *backtrace_filter_options(Rack::MiniProfiler.config))
         rescue StandardError
           # An optional backtrace must not prevent the SQL timing from being recorded.
           nil
+        end
+
+        def backtrace_filter_options(config)
+          remove = config.backtrace_remove
+          remove_is_string = String === remove
+          if remove_is_string && remove.empty?
+            remove = nil
+            remove_is_string = false
+          end
+          includes = config.backtrace_includes
+          ignores = config.backtrace_ignores
+          ignores = nil if Array === ignores && ignores.empty?
+          can_strip_path = remove.nil? || (remove_is_string && !remove.include?(":"))
+          pre_includes = prefilter_includes?(can_strip_path, includes)
+          safe_ignores = prefilter_ignores(can_strip_path, ignores)
+          include_has_caret =
+            pre_includes && includes.any? { |regex| regex.source.start_with?("^") }
+          [
+            remove,
+            remove_is_string,
+            includes,
+            ignores,
+            include_has_caret,
+            pre_includes,
+            safe_ignores,
+          ]
+        end
+
+        def format_full_backtrace(backtrace)
+          stack_trace = +""
+          backtrace.each { |frame| stack_trace << frame.to_s << "\n" }
+          stack_trace
+        rescue StandardError
+          # An optional backtrace must not prevent the SQL timing from being recorded.
+          nil
+        end
+
+        def format_filtered_backtrace(
+          backtrace,
+          remove,
+          remove_is_string,
+          includes,
+          ignores,
+          include_has_caret,
+          pre_includes,
+          safe_ignores
+        )
+          can_prefilter = pre_includes || safe_ignores
+          stack_trace = +""
+          backtrace.each do |frame|
+            includes_checked = false
+            if can_prefilter && Thread::Backtrace::Location === frame
+              path = frame.path
+              if path && !path.include?("\n")
+                path = strip_backtrace_prefix(path, remove) if remove_is_string
+                if pre_includes && (!include_has_caret || !frame.label&.include?("\n"))
+                  next if includes.none? { |regex| regex.match?(path) }
+                  includes_checked = true
+                end
+                next if safe_ignores && safe_ignores.any? { |regex| regex.match?(path) }
+              end
+            end
+
+            line = frame.to_s
+            if remove
+              line = remove_is_string ? strip_backtrace_prefix(line, remove) : line.gsub(remove, "")
+            end
+            next if includes && !includes_checked && includes.none? { |regex| regex.match?(line) }
+            next if ignores && ignores.any? { |regex| regex.match?(line) }
+            stack_trace << line << "\n"
+          end
+          stack_trace
+        rescue StandardError
+          # An optional backtrace must not prevent the SQL timing from being recorded.
+          nil
+        end
+
+        def strip_backtrace_prefix(line, remove)
+          if line.start_with?(remove)
+            line = line.delete_prefix(remove)
+            line = line.gsub(remove, "") if line.include?(remove)
+          elsif line.include?(remove)
+            line = line.gsub(remove, "")
+          end
+          line
+        end
+
+        def prefilter_includes?(can_strip_path, includes)
+          can_strip_path && Array === includes && !includes.empty? &&
+            includes.all? { |regex| start_anchored_path_regexp?(regex) }
+        end
+
+        def prefilter_ignores(can_strip_path, ignores)
+          return nil unless can_strip_path && Array === ignores && !ignores.empty?
+
+          safe = ignores.select { |regex| path_ignore_safe?(regex) }
+          safe unless safe.empty?
+        end
+
+        def start_anchored_path_regexp?(regex)
+          return false unless Regexp === regex && (regex.options & Regexp::EXTENDED) == 0
+
+          source = regex.source
+          source.ascii_only? && START_ANCHORED_PATH_RE.match?(source)
+        end
+
+        def path_ignore_safe?(regex)
+          return false unless Regexp === regex && (regex.options & Regexp::EXTENDED) == 0
+
+          source = regex.source
+          source.ascii_only? && SAFE_IGNORE_PATH_RE.match?(source)
         end
       end
     end

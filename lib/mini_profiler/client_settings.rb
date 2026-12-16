@@ -21,8 +21,13 @@ module Rack
       attr_reader :backtrace_level
 
       def initialize(env, store, start)
-        @request = ::Rack::Request.new(env)
-        @cookie = @request.cookies[COOKIE_NAME]
+        @env = env
+        @request = nil
+        @cookie =
+          if (raw_cookie = env["HTTP_COOKIE"]) && raw_cookie.include?(COOKIE_NAME)
+            @request = ::Rack::Request.new(env)
+            @request.cookies[COOKIE_NAME]
+          end
         @store = store
         @start = start
         @backtrace_level = nil
@@ -56,7 +61,7 @@ module Rack
         if MiniProfiler.config.authorization_required? && !MiniProfiler.request_authorized?
           # this is non-obvious, don't kill the profiling cookie on errors or short requests
           # this ensures that stuff that never reaches the rails stack does not kill profiling
-          if !preserve_cookie && status.to_i >= 200 && status.to_i < 300 &&
+          if @cookie && !preserve_cookie && status.to_i >= 200 && status.to_i < 300 &&
                ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - @start) > 0.1)
             discard_cookie!(headers)
           end
@@ -92,7 +97,7 @@ module Rack
           settings["a"] = tokens.join("|") if tokens && !tokens.empty?
           settings_string = settings.map { |k, v| "#{k}=#{v}" }.join(",")
           cookie = { value: settings_string, path: MiniProfiler.config.cookie_path, httponly: true }
-          cookie[:secure] = true if @request.ssl?
+          cookie[:secure] = true if (@request ||= ::Rack::Request.new(@env)).ssl?
           cookie[:same_site] = "Lax"
           Rack::Utils.set_cookie_header!(headers, COOKIE_NAME, cookie)
         end

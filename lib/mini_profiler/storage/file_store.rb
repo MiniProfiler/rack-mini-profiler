@@ -110,10 +110,9 @@ module Rack
       end
 
       def save(page_struct)
+        json = page_struct.to_storage_json
         result =
-          @timer_struct_lock.synchronize do
-            @timer_struct_cache.write(page_struct[:id], page_struct.to_storage_json)
-          end
+          @timer_struct_lock.synchronize { @timer_struct_cache.write(page_struct[:id], json) }
         # A separate atomic file per graph avoids lost updates across workers.
         index_flamegraph(page_struct) do |owner, summary|
           FileCache.new(@path, flamegraph_prefix(owner))[summary[:id]] = summary
@@ -122,9 +121,8 @@ module Rack
       end
 
       def load(id)
-        @timer_struct_lock.synchronize do
-          TimerStruct::Page.from_storage_json(@timer_struct_cache.read(id))
-        end
+        raw = @timer_struct_lock.synchronize { @timer_struct_cache.read(id) }
+        TimerStruct::Page.from_storage_json(raw) if raw
       end
 
       def flamegraphs(user)

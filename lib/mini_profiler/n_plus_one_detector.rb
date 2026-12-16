@@ -31,6 +31,8 @@ module Rack
               only: "SELECT",
             )&.key
           end
+        @first_frames =
+          Hash.new { |cache, trace| cache[trace] = Agent::Analysis.frames(trace, limit: 1).first }
         @remaining = MAX_EVENTS
         @bytes = MAX_BYTES
         # Omit hints rather than report incomplete groups on large recordings.
@@ -55,7 +57,7 @@ module Rack
           next unless shape
 
           trace = field(sql[:stack_trace_snippet])
-          frame = Agent::Analysis.frames(trace, limit: 1).first if trace
+          frame = @first_frames[trace] if trace
           (@groups[[shape, frame || path]] ||= []) << [field(timer[:id]), index]
         end
         timer[:children]&.each { |child| visit(child, path + [field(child[:name])]) }

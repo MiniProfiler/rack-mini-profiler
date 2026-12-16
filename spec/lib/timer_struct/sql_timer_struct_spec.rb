@@ -77,10 +77,83 @@ describe Rack::MiniProfiler::TimerStruct::Sql do
     it "skips the backtrace even when the query exceeds the threshold" do
       Rack::MiniProfiler.config.backtrace_threshold_ms = 100
       expect(Kernel).not_to receive(:caller)
+      expect(Kernel).not_to receive(:caller_locations)
 
       sql = described_class.new("SELECT 1", 200, @page, nil, nil, true)
 
       expect(sql[:stack_trace_snippet]).to be_nil
+    end
+
+    it "filters caller_locations by path without stringifying rejected frames for Rails-style includes" do
+      Rack::MiniProfiler.config.backtrace_remove = "/project/"
+      Rack::MiniProfiler.config.backtrace_includes = [%r{^/?(app|config|lib|test)}]
+
+      gem_loc = eval("caller_locations(0, 1).first", binding, "/gems/activerecord/lib/base.rb", 10)
+      app_loc = eval("caller_locations(0, 1).first", binding, "/project/app/models/book.rb", 42)
+      allow(gem_loc).to receive(:to_s).and_call_original
+      allow(app_loc).to receive(:to_s).and_call_original
+      allow(Kernel).to receive(:caller_locations).and_return([gem_loc, app_loc])
+
+      sql = described_class.new("SELECT 1", 200, @page, nil)
+
+      expect(gem_loc).not_to have_received(:to_s)
+      expect(app_loc).to have_received(:to_s).once
+      expect(sql[:stack_trace_snippet]).to start_with("app/models/book.rb:42:")
+    end
+
+    it "skips stringifying path-ignored frames while still honoring method-name and end-anchored ignores" do
+      Rack::MiniProfiler.config.backtrace_remove = "/project/"
+      Rack::MiniProfiler.config.backtrace_includes = [%r{^/?app/}]
+      Rack::MiniProfiler.config.backtrace_ignores = [%r{^/?app/ignored/}, /\bhelper_method\b/]
+
+      ignored_path_loc =
+        eval("caller_locations(0, 1).first", binding, "/project/app/ignored/x.rb", 5)
+      ignored_method_loc =
+        eval(
+          "def helper_method; caller_locations(0, 1).first; end; helper_method",
+          binding,
+          "/project/app/models/book.rb",
+          12,
+        )
+      kept_loc = eval("caller_locations(0, 1).first", binding, "/project/app/models/book.rb", 20)
+      allow(ignored_path_loc).to receive(:to_s).and_call_original
+      allow(Kernel).to receive(:caller_locations).and_return(
+        [ignored_path_loc, ignored_method_loc, kept_loc],
+      )
+
+      sql = described_class.new("SELECT 1", 200, @page, nil)
+
+      expect(ignored_path_loc).not_to have_received(:to_s)
+      expect(sql[:stack_trace_snippet]).to start_with("app/models/book.rb:20:")
+      expect(sql[:stack_trace_snippet]).not_to include("helper_method")
+    end
+
+    it "handles non-path-only includes, end-anchored ignores, and repeated backtrace_remove substrings" do
+      Rack::MiniProfiler.config.backtrace_remove = "/app"
+      Rack::MiniProfiler.config.backtrace_includes = [/^sample\.rb:/, /^nope|special_fn/]
+      Rack::MiniProfiler.config.backtrace_ignores = [/\.rb$/]
+
+      allow(Kernel).to receive(:caller).and_return(
+        [
+          "/app/app/sample.rb:10:in 'load'",
+          "/gems/foo.rb:20:in 'special_fn'",
+          "/gems/other.rb:30:in 'nope'",
+        ],
+      )
+
+      sql = described_class.new("SELECT 1", 200, @page, nil)
+
+      # "/app/app/sample.rb:10:in 'load'" -> "/sample.rb:10:in 'load'" (starts with "/", not "sample.rb:")
+      # "/gems/foo.rb:20:in 'special_fn'" matches unanchored alternation "special_fn" and does NOT end with ".rb"
+      expect(sql[:stack_trace_snippet]).to eq("/gems/foo.rb:20:in 'special_fn'\n")
+
+      Rack::MiniProfiler.config.backtrace_remove = "/project/"
+      Rack::MiniProfiler.config.backtrace_includes = [/^sample\.rb:/]
+      Rack::MiniProfiler.config.backtrace_ignores = [/\.rb$/]
+      allow(Kernel).to receive(:caller).and_return(["/project/sample.rb:10:in 'load'"])
+
+      sql2 = described_class.new("SELECT 1", 200, @page, nil)
+      expect(sql2[:stack_trace_snippet]).to eq("sample.rb:10:in 'load'\n")
     end
 
     it "records a SQL timing when an incompatible filter cannot match a Unicode path" do
@@ -196,6 +269,43 @@ describe Rack::MiniProfiler::TimerStruct::Sql do
 
         sql.add_wait_duration(5, first_fetch: false, backtrace: backtrace, full_backtrace: true)
         expect(sql[:stack_trace_snippet]).to eq("#{backtrace.join("\n")}\n")
+      end
+
+      it "matches full-line semantics for possessive ignore patterns and caret includes with newlines in labels" do
+        location = eval("caller_locations(0, 1).first", binding, "/project/app/book.rb", 42)
+        allow(Rack::MiniProfiler.config).to receive_messages(
+          backtrace_threshold_ms: 0,
+          backtrace_remove: "/project/",
+          backtrace_includes: nil,
+          backtrace_ignores: [%r{\A(?:[^:]+:)*+app/}, /\.rb(?::\d)?+\b/],
+        )
+
+        # Neither possessive regex matches the full formatted line "app/book.rb:42:in ..."
+        sql_loc = request.add_sql("SELECT 1", 10, @page, nil, true)
+        sql_loc.add_wait_duration(1, first_fetch: true, backtrace: [location])
+        sql_str = request.add_sql("SELECT 1", 10, @page, nil, true)
+        sql_str.add_wait_duration(1, first_fetch: true, backtrace: [location.to_s])
+        expect(sql_loc[:stack_trace_snippet]).to eq(sql_str[:stack_trace_snippet])
+        expect(sql_loc[:stack_trace_snippet]).to include("app/book.rb:42")
+
+        # Caret include regex must still match after a newline in a method label
+        newline_location = caller_locations(0, 1).first
+        allow(newline_location).to receive(:path).and_return("/gems/foo.rb")
+        allow(newline_location).to receive(:label).and_return("x\napp/dynamic")
+        allow(newline_location).to receive(:to_s).and_return("/gems/foo.rb:1:in 'x\napp/dynamic'")
+        allow(Rack::MiniProfiler.config).to receive_messages(
+          backtrace_threshold_ms: 0,
+          backtrace_remove: nil,
+          backtrace_includes: [%r{^/?(app|config)}],
+          backtrace_ignores: nil,
+        )
+
+        sql_nl_loc = request.add_sql("SELECT 1", 10, @page, nil, true)
+        sql_nl_loc.add_wait_duration(1, first_fetch: true, backtrace: [newline_location])
+        sql_nl_str = request.add_sql("SELECT 1", 10, @page, nil, true)
+        sql_nl_str.add_wait_duration(1, first_fetch: true, backtrace: [newline_location.to_s])
+        expect(sql_nl_loc[:stack_trace_snippet]).to eq(sql_nl_str[:stack_trace_snippet])
+        expect(sql_nl_loc[:stack_trace_snippet]).to include("app/dynamic")
       end
     end
   end

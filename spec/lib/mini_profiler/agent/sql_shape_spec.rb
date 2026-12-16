@@ -144,4 +144,240 @@ RSpec.describe Rack::MiniProfiler::Agent::SqlShape do
     expect(sleeps.size).to eq(4)
     expect(sleeps.uniq.size).to eq(4)
   end
+
+  it "handles prefixed strings, comments, operators, numbers, and case-insensitive keywords" do
+    expect(
+      parse(
+        "/* \ */ /**/ /* a */ /* b */ Select e'a''b', E'', n'c', N'd', x'1f', X'2a', b'01', B'10', ''''",
+      ).key,
+    ).to eq("SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?")
+    expect(
+      parse(
+        "SELECT data->'a'->>'b', a || b, 1., 1.e2, 1.e+2, -.5, +.5, .5e+1, 2 + -1, " \
+          "a BETWEEN -1 AND -2, (-1, +2), a <> -1, a != -1, a <= -1, a >= -1, a < -1, a > -1",
+      ).key,
+    ).to eq(
+      "SELECT data -> ? ->> ?, a || b, ?, ?, ?, ?, ?, ?, ? + - ?, " \
+        "a BETWEEN ? AND ?, (?, ?), a <> ?, a != ?, a <= ?, a >= ?, a < ?, a > ?",
+    )
+    expect(
+      parse(
+        "SELECT .5.6, :123, :_foo, $tag_1$x$tag_1$, \"\", ``, \"a£b\", \"a\"\"\", \"fn\"(1), `fn`(1)",
+      ).key,
+    ).to eq('SELECT.?, ?, ?, ?, "", ``, "a£b", "a""", "fn"(?), `fn`(?)')
+    expect(
+      parse(
+        "Select a Is Null, b is not null, c NOT NULL, d IS NOT TRUE, False, Null; -- end\r",
+      ).key,
+    ).to eq("SELECT a IS NULL, b IS NOT NULL, c NOT ?, d IS NOT ?, ?, ?")
+    expect(parse("() SELECT 1; /* trailing */ -- comment").key).to eq("() SELECT ?")
+    expect(described_class.parse("UPDATE t SET x = 1", only: "SELECT")).to be_nil
+    expect(described_class.parse("/* c */ ((select 1))", only: "SELECT").key).to eq("((SELECT ?))")
+  end
+
+  it "rejects malformed comments, semicolons, literals, params, operators, and control chars" do
+    [
+      "SELECT /*! 1 */",
+      "SELECT /*/",
+      "SELECT /*/*/",
+      "SELECT /* a /*/",
+      "SELECT 1; /* unclosed",
+      "SELECT 1; ;",
+      "(SELECT 1;)",
+      ";",
+      "; SELECT 1",
+      "SELECT e'open",
+      "SELECT e'a\\'b'",
+      "SELECT '''",
+      "SELECT .5e+",
+      "SELECT 1.e+",
+      "SELECT 1.2.",
+      "SELECT 1..2",
+      "SELECT 1e2.3",
+      "SELECT 1e",
+      "SELECT 1$",
+      "SELECT 1_000",
+      "SELECT $1a",
+      "SELECT $1$",
+      "SELECT $",
+      "SELECT $$",
+      "SELECT :",
+      "SELECT :::",
+      "SELECT !x",
+      "SELECT a | b",
+      "SELECT \"a\tb\"",
+      "SELECT \"a\x7fb\"",
+      "SELECT \"a\u0085b\"",
+      'SELECT "a\\b"',
+      'SELECT "a""',
+      "SELECT `a\tb`",
+      "SELECT `a\u0080b`",
+      "SELECT \"bad\xFF\"",
+      "SELECT 1 -- \xFF".b.force_encoding(Encoding::US_ASCII),
+      "SELECT '\xFF'".b.force_encoding(Encoding::US_ASCII),
+      "SELECT \"\xFF\"".b.force_encoding(Encoding::US_ASCII),
+      "SELECT \"c1\x85\"".b.force_encoding(Encoding::ISO_8859_1),
+    ].each { |sql| expect(parse(sql)).to be_nil, sql }
+  end
+
+  it "handles legacy ASCII-compatible and BINARY encodings safely without misreading trail bytes" do
+    # Shift_JIS 0x81 0x5C is U+2015 HORIZONTAL BAR; its trail byte is 0x5C ('\\').
+    sjis = "SELECT '\u2015' FROM users".encode(Encoding::Shift_JIS)
+    expect(parse(sjis).key).to eq("SELECT ? FROM users")
+
+    latin1 = "SELECT \"caf\xE9\" FROM users".b.force_encoding(Encoding::ISO_8859_1)
+    expect(parse(latin1).key).to eq('SELECT "café" FROM users')
+
+    binary_utf8 = "SELECT \"caf\xC3\xA9\" FROM users WHERE id IN (1, 2)".b
+    shape = parse(binary_utf8)
+    expect(shape.key).to eq('SELECT "café" FROM users WHERE id IN (?)')
+    expect(shape.key.encoding).to eq(Encoding::UTF_8)
+    expect(shape.label([[2, 2]], compact: true)).to eq('SELECT "café" FROM users WHERE id IN (?×2)')
+  end
+
+  it "matches the reference StringScanner lexer across a generated SQL corpus" do
+    require "strscan"
+
+    reference_parse =
+      lambda do |sql, only: nil|
+        scanner = StringScanner.new(sql)
+        tokens = []
+        depth = 0
+        command = nil
+        until scanner.eos?
+          next if scanner.skip(/\s+|--[^\r\n]*/)
+          if scanner.skip(%r{/\*})
+            if scanner.check(/!/) || !scanner.skip_until(%r{/\*|\*/}) || scanner.matched != "*/"
+              return nil
+            end
+            next
+          end
+          return nil if tokens.last == ";"
+
+          token =
+            if scanner.skip(/[eEnNxXbB]?'(?:[^'\\]++|'')*+'/)
+              "?"
+            elsif (delimiter = scanner.scan(/\$(?:[a-zA-Z_]\w*)?\$/))
+              close = scanner.string.byteindex(delimiter, scanner.pos)
+              return nil unless close
+              scanner.pos = close + delimiter.bytesize
+              "?"
+            elsif scanner.skip(/\$\d++(?![\w$])|:\w+|\?/)
+              "?"
+            elsif scanner.skip(/(?:\d++(?:\.\d*+)?|\.\d++)(?:[eE][+-]?\d++)?+(?![\w$.])/)
+              if %w[+ -].include?(tokens.last) &&
+                   %w[( , = <> != < > <= >= SELECT BETWEEN AND].include?(tokens[-2])
+                tokens.pop
+              end
+              "?"
+            elsif (word = scanner.scan(/[a-zA-Z_][\w$]*/))
+              upper = word.upcase
+              if %w[TRUE FALSE NULL].include?(upper)
+                if upper == "NULL" && (tokens.last == "IS" || tokens.last(2) == %w[IS NOT])
+                  "NULL"
+                else
+                  "?"
+                end
+              else
+                described_class::KEYWORDS.include?(upper) ? upper : word
+              end
+            else
+              scanner.scan(/"(?:[^"\\[:cntrl:]]|"")*+"|`(?:[^`\\[:cntrl:]]|``)*+`/) ||
+                scanner.scan(%r{::|<>|!=|<=|>=|\|\||->>?|[(),.;=<>+*/%\-]})
+            end
+          return nil unless token
+
+          if token == "("
+            depth += 1
+          elsif token == ")"
+            depth -= 1
+            return nil if depth < 0
+          elsif token == ";"
+            return nil if depth.nonzero?
+          elsif !command
+            command = token if described_class::COMMANDS.include?(token)
+            return nil unless command
+            return nil if only && command != only
+          end
+          tokens << token
+        end
+        tokens.pop if tokens.last == ";"
+        described_class.new(tokens) if command && depth.zero?
+      end
+
+    fragments = [
+      "SELECT",
+      "select",
+      "UPDATE",
+      "INSERT",
+      "WITH",
+      "FROM",
+      "WHERE",
+      "AND",
+      "OR",
+      "IN",
+      "IS",
+      "NOT",
+      "NULL",
+      "TRUE",
+      "FALSE",
+      "BETWEEN",
+      "users",
+      '"users"',
+      "`users`",
+      '"a""b"',
+      "''",
+      "'abc'",
+      "e'a''b'",
+      "E'x'",
+      "$$hello$$",
+      "$t$val$t$",
+      "$1",
+      ":id",
+      "?",
+      "0",
+      "42",
+      "3.14",
+      ".5",
+      "1.",
+      "1e-3",
+      "+",
+      "-",
+      "(",
+      ")",
+      ",",
+      ".",
+      "::",
+      "=",
+      "<>",
+      "!=",
+      "<=",
+      ">=",
+      "<",
+      ">",
+      "||",
+      "->",
+      "->>",
+      ";",
+      "/* c */",
+      "/*! 1 */",
+      "/* /* */",
+      "-- comment\n",
+      " ",
+    ]
+
+    rng = Random.new(42)
+    250.times do
+      prefix = rng.rand < 0.7 ? "SELECT " : ""
+      sample = prefix + Array.new(rng.rand(1..12)) { fragments[rng.rand(fragments.size)] }.join(" ")
+      expected = reference_parse.call(sample)
+      actual = parse(sample)
+      if expected.nil?
+        expect(actual).to be_nil, "Expected nil for #{sample.inspect}, got #{actual&.key.inspect}"
+      else
+        expect(actual&.key).to eq(expected.key), "Key mismatch for #{sample.inspect}"
+        expect(actual&.arities).to eq(expected.arities), "Arities mismatch for #{sample.inspect}"
+      end
+    end
+  end
 end

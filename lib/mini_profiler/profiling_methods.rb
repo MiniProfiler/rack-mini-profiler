@@ -145,14 +145,17 @@ module Rack
       # Returns the result of the block, or nil when no block is given.
       # For Redis, one counter spans a round trip, possibly carrying many commands.
       def counter(type, duration_ms = nil, commands: 1)
+        return block_given? ? yield : nil if current.nil?
+
         result = nil
         if block_given?
           start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           result = yield
           duration_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start).to_f * 1000
         end
-        return result if current.nil? || !request_authorized?
-        current.current_timer.add_custom(type, duration_ms, current.page_struct, commands: commands)
+        c = current
+        return result if c.nil? || !request_authorized?
+        c.current_timer.add_custom(type, duration_ms, c.page_struct, commands: commands)
         result
       end
 

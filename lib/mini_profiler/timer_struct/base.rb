@@ -24,9 +24,13 @@ module Rack
         end
 
         def to_json(*a)
-          # this does could take in an option hash, but the only interesting there is max_nesting.
-          #   if this becomes an option we could increase
-          ::JSON.generate(@attributes, max_nesting: 100)
+          if a.empty?
+            # this does could take in an option hash, but the only interesting there is max_nesting.
+            #   if this becomes an option we could increase
+            ::JSON.generate(@attributes, max_nesting: 100)
+          else
+            @attributes.to_json(*a)
+          end
         end
 
         def as_json(options = nil)

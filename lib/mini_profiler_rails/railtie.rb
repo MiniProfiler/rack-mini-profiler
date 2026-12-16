@@ -154,7 +154,7 @@ module Rack::MiniProfilerRails
 
   def self.subscribe(event, &blk)
     if ActiveSupport::Notifications.respond_to?(:monotonic_subscribe)
-      ActiveSupport::Notifications.monotonic_subscribe(event) { |*args| blk.call(*args) }
+      ActiveSupport::Notifications.monotonic_subscribe(event, &blk)
     else
       ActiveSupport::Notifications.subscribe(event) do |name, start, finish, id, payload|
         blk.call(name, start.to_f, finish.to_f, id, payload)

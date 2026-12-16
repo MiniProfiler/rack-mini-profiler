@@ -263,4 +263,53 @@ describe Rack::MiniProfiler::ClientSettings do
       ).has_valid_cookie?,
     ).to eq(false)
   end
+
+  describe "lazy request parsing and unprofiled fast path" do
+    after do
+      Rack::MiniProfiler.deauthorize_request
+      Rack::MiniProfiler.reset_config
+    end
+
+    it "skips Rack::Request allocation when HTTP_COOKIE does not contain __profilin" do
+      store = Rack::MiniProfiler::MemoryStore.new
+      expect(Rack::Request).not_to receive(:new)
+
+      no_cookie = described_class.new({}, store, Process.clock_gettime(Process::CLOCK_MONOTONIC))
+      other_cookie =
+        described_class.new(
+          { "HTTP_COOKIE" => "session=abc; theme=dark" },
+          store,
+          Process.clock_gettime(Process::CLOCK_MONOTONIC),
+        )
+
+      expect(no_cookie.has_valid_cookie?).to be(false)
+      expect(other_cookie.has_valid_cookie?).to be(false)
+    end
+
+    it "lazily builds Rack::Request in write! to set the secure flag on HTTPS requests" do
+      store = Rack::MiniProfiler::MemoryStore.new
+      settings =
+        described_class.new(
+          { "rack.url_scheme" => "https" },
+          store,
+          Process.clock_gettime(Process::CLOCK_MONOTONIC),
+        )
+      headers = {}
+      settings.write!(headers)
+
+      expect(headers[Rack::SET_COOKIE]).to include("secure")
+    end
+
+    it "skips Process.clock_gettime in handle_cookie when unauthorized without a profiler cookie" do
+      Rack::MiniProfiler.config.authorization_mode = :allow_authorized
+      Rack::MiniProfiler.deauthorize_request
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC) - 10
+      settings = described_class.new({}, Rack::MiniProfiler::MemoryStore.new, start)
+
+      expect(Process).not_to receive(:clock_gettime)
+      headers = {}
+      settings.handle_cookie([200, headers, []])
+      expect(headers).to eq({})
+    end
+  end
 end

@@ -26,12 +26,14 @@ module Rack
         def body(max_bytes:)
           return [compact_report] unless @detail == "high"
 
+          chunks = []
           size = 0
           detailed do |chunk|
             size += chunk.bytesize
             return nil if size > max_bytes
+            chunks << chunk
           end
-          enum_for(:detailed)
+          chunks.each
         end
 
         private

@@ -28,9 +28,8 @@ class Rack::MiniProfiler::GCProfiler
     end
 
     @ignore.each do |id|
-      if ids.delete(id)
-        klass = ObjectSpace._id2ref(id).class
-        stats[klass] -= 1
+      if (obj = ids.delete(id))
+        stats[obj.class] -= 1
       end
     end
 
@@ -50,9 +49,8 @@ class Rack::MiniProfiler::GCProfiler
 
   def analyze_strings(ids_before, ids_after)
     result = {}
-    ids_after.each do |id, _|
-      obj = ObjectSpace._id2ref(id)
-      if String === obj && !ids_before.include?(obj.object_id)
+    ids_after.each do |id, obj|
+      if String === obj && !ids_before.include?(id)
         result[obj] ||= 0
         result[obj] += 1
       end
@@ -64,8 +62,8 @@ class Rack::MiniProfiler::GCProfiler
     new_objects = 0
     memory_allocated = 0
 
-    ids_after.each do |id, _|
-      if !ids_before.include?(id) && obj = ObjectSpace._id2ref(id)
+    ids_after.each do |id, obj|
+      if !ids_before.include?(id) && obj
         # this is going to be version specific (may change in 2.1)
         size = ObjectSpace.memsize_of(obj)
         memory_allocated += size
@@ -80,8 +78,8 @@ class Rack::MiniProfiler::GCProfiler
     memory_allocated = 0
     objects = 0
 
-    ids_before.each do |id, _|
-      if obj = ObjectSpace._id2ref(id)
+    ids_before.each_value do |obj|
+      if obj
         # this is going to be version specific (may change in 2.1)
         memory_allocated += ObjectSpace.memsize_of(obj)
         objects += 1
