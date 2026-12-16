@@ -14,9 +14,15 @@ module Rack
       end
 
       class FileCache
+        MAX_PATH_CACHE_SIZE = 1024
+        MAX_CACHED_KEY_BYTES = 256
+
         def initialize(path, prefix)
           @path = path
           @prefix = prefix
+          @path_prefix = ::File.join(@path, "#{@prefix}_")
+          @path_cache = {}
+          @path_cache_lock = Mutex.new
         end
 
         def [](key)
@@ -59,7 +65,22 @@ module Rack
         private
 
         def path(key)
-          ::File.join(@path, "#{@prefix}_#{Digest::SHA256.hexdigest(key.to_s)}")
+          key_str = String === key ? key : key.to_s
+          if key_str.bytesize <= MAX_CACHED_KEY_BYTES
+            cached = @path_cache_lock.synchronize { @path_cache[key_str] }
+            return cached if cached
+
+            full_path = "#{@path_prefix}#{Digest::SHA256.hexdigest(key_str)}"
+            @path_cache_lock.synchronize do
+              if @path_cache.size >= MAX_PATH_CACHE_SIZE && !@path_cache.key?(key_str)
+                @path_cache.shift
+              end
+              @path_cache[key_str] = full_path
+            end
+            full_path
+          else
+            "#{@path_prefix}#{Digest::SHA256.hexdigest(key_str)}"
+          end
         end
       end
 
@@ -141,15 +162,22 @@ module Rack
         @user_view_lock.synchronize do
           current = unviewed_ids(user) || []
           current << id if String === id
-          @user_view_cache[user] = current.uniq
+          current.uniq!
+          @user_view_cache[user] = current
         end
       end
 
       def set_viewed(user, id)
         @user_view_lock.synchronize do
-          current = unviewed_ids(user) || []
-          current.delete(id)
-          @user_view_cache[user] = current.uniq
+          ids = @user_view_cache[user]
+          return unless Array === ids
+
+          current = ids.select { |i| String === i && @timer_struct_cache.exist?(i) }
+          deleted = current.delete(id)
+          current.uniq!
+          return if !deleted && current.size == ids.size
+
+          @user_view_cache[user] = current
         end
       end
 

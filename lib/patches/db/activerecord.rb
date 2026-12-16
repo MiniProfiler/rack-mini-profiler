@@ -15,9 +15,15 @@ module Rack
         end
       end
 
-      def log_with_miniprofiler(*args, **kwargs, &block)
-        return log_without_miniprofiler(*args, **kwargs, &block) unless SqlPatches.should_measure?
+      def log_with_miniprofiler(...)
+        return log_without_miniprofiler(...) unless SqlPatches.should_measure?
 
+        log_with_miniprofiler_measured(...)
+      end
+
+      private
+
+      def log_with_miniprofiler_measured(*args, **kwargs, &block)
         sql, name, binds = args
         start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         rval = log_without_miniprofiler(*args, **kwargs, &block)

@@ -17,10 +17,197 @@ module Rack
         # quantifiers, backreferences, or ":" separators) so any match on
         # frame.path is guaranteed to also match frame.to_s.
         SAFE_IGNORE_PATH_RE = /\A(?:\^|\\A)?(?:#{SAFE_PATH_ATOM}|#{SAFE_PATH_GROUP})+\z/
+        # Bounded per-config cache of path-only prefilter verdicts.
+        MAX_PATH_CACHE_SIZE = 4096
+        VERDICT_DROP = 0
+        VERDICT_DROP_UNLESS_LABEL_NEWLINE = 1
+        VERDICT_KEEP_INCLUDES_CHECKED = 2
+        VERDICT_FALLBACK = 3
+
+        BacktraceFilterOptions =
+          Struct.new(
+            :remove_snapshot,
+            :includes_snapshot,
+            :ignores_snapshot,
+            :remove,
+            :remove_is_string,
+            :includes,
+            :path_includes,
+            :ignores,
+            :include_has_caret,
+            :pre_includes,
+            :path_safe_ignores,
+            :can_prefilter,
+            :path_cache,
+          )
         private_constant :SAFE_PATH_ATOM,
                          :SAFE_PATH_GROUP,
                          :START_ANCHORED_PATH_RE,
-                         :SAFE_IGNORE_PATH_RE
+                         :SAFE_IGNORE_PATH_RE,
+                         :MAX_PATH_CACHE_SIZE,
+                         :VERDICT_DROP,
+                         :VERDICT_DROP_UNLESS_LABEL_NEWLINE,
+                         :VERDICT_KEEP_INCLUDES_CHECKED,
+                         :VERDICT_FALLBACK,
+                         :BacktraceFilterOptions
+
+        class << self
+          def backtrace_filter_options(config)
+            raw_remove = config.backtrace_remove
+            raw_includes = config.backtrace_includes
+            raw_ignores = config.backtrace_ignores
+            cached = @backtrace_filter_cache
+            if cached && same_remove?(cached.remove_snapshot, raw_remove) &&
+                 same_patterns?(cached.includes_snapshot, raw_includes) &&
+                 same_patterns?(cached.ignores_snapshot, raw_ignores)
+              return cached
+            end
+
+            options, cacheable =
+              build_backtrace_filter_options(raw_remove, raw_includes, raw_ignores)
+            @backtrace_filter_cache = cacheable ? options : nil
+            options
+          end
+
+          private
+
+          def same_remove?(snapshot, raw)
+            return true if snapshot.equal?(raw)
+
+            if String === snapshot
+              String === raw && raw.instance_of?(String) && snapshot == raw &&
+                snapshot.encoding == raw.encoding
+            elsif Regexp === snapshot
+              Regexp === raw && raw.instance_of?(Regexp) && snapshot == raw &&
+                snapshot.timeout == raw.timeout
+            else
+              false
+            end
+          end
+
+          def same_patterns?(snapshot, raw)
+            return true if snapshot.equal?(raw)
+
+            return false unless !snapshot.nil? && Array === raw && raw.instance_of?(Array)
+            return false unless snapshot.length == raw.length
+
+            i = 0
+            while i < snapshot.length
+              a = snapshot[i]
+              b = raw[i]
+              unless a.equal?(b) ||
+                       (Regexp === b && b.instance_of?(Regexp) && a == b && a.timeout == b.timeout)
+                return false
+              end
+              i += 1
+            end
+            true
+          end
+
+          def snapshot_remove(raw)
+            if nil.equal?(raw) || (Regexp === raw && raw.instance_of?(Regexp))
+              [raw, true]
+            elsif String === raw && raw.instance_of?(String)
+              [raw.frozen? ? raw : raw.dup.freeze, true]
+            else
+              [raw, false]
+            end
+          end
+
+          def snapshot_patterns(raw)
+            if nil.equal?(raw)
+              [nil, true]
+            elsif Array === raw && raw.instance_of?(Array) &&
+                  raw.all? { |regex| Regexp === regex && regex.instance_of?(Regexp) }
+              [raw.frozen? ? raw : raw.dup.freeze, true]
+            else
+              [raw, false]
+            end
+          end
+
+          def build_backtrace_filter_options(raw_remove, raw_includes, raw_ignores)
+            remove_snapshot, remove_cacheable = snapshot_remove(raw_remove)
+            includes_snapshot, includes_cacheable = snapshot_patterns(raw_includes)
+            ignores_snapshot, ignores_cacheable = snapshot_patterns(raw_ignores)
+
+            remove = remove_snapshot
+            remove_is_string = String === remove
+            if remove_is_string && remove.empty?
+              remove = nil
+              remove_is_string = false
+            end
+            includes = includes_snapshot
+            ignores = ignores_snapshot
+            ignores = nil if Array === ignores && ignores.empty?
+            can_strip_path = remove.nil? || (remove_is_string && !remove.include?(":"))
+            pre_includes = prefilter_includes?(can_strip_path, includes)
+            path_includes = pre_includes ? includes.map { |regex| compile_path_regexp(regex) } : nil
+            safe_ignores = prefilter_ignores(can_strip_path, ignores)
+            path_safe_ignores =
+              safe_ignores ? safe_ignores.map { |regex| compile_path_regexp(regex) } : nil
+            include_has_caret =
+              pre_includes && includes.any? { |regex| regex.source.start_with?("^") }
+            can_prefilter = pre_includes || !path_safe_ignores.nil?
+
+            options =
+              BacktraceFilterOptions.new(
+                remove_snapshot,
+                includes_snapshot,
+                ignores_snapshot,
+                remove,
+                remove_is_string,
+                includes,
+                path_includes,
+                ignores,
+                include_has_caret,
+                pre_includes,
+                path_safe_ignores,
+                can_prefilter,
+                can_prefilter ? {} : nil,
+              )
+            [options, remove_cacheable && includes_cacheable && ignores_cacheable]
+          end
+
+          def compile_path_regexp(regex)
+            source = regex.source
+            return regex unless source.start_with?("^")
+
+            # On newline-free paths, \A is equivalent to ^ and avoids Onigmo's line-start scan.
+            anchored = ("\\A" + source.byteslice(1..)).force_encoding(regex.encoding)
+            timeout = regex.timeout
+            if timeout.nil?
+              Regexp.new(anchored, regex.options)
+            else
+              Regexp.new(anchored, regex.options, timeout: timeout)
+            end
+          end
+
+          def prefilter_includes?(can_strip_path, includes)
+            can_strip_path && Array === includes && !includes.empty? &&
+              includes.all? { |regex| start_anchored_path_regexp?(regex) }
+          end
+
+          def prefilter_ignores(can_strip_path, ignores)
+            return nil unless can_strip_path && Array === ignores && !ignores.empty?
+
+            safe = ignores.select { |regex| path_ignore_safe?(regex) }
+            safe unless safe.empty?
+          end
+
+          def start_anchored_path_regexp?(regex)
+            return false unless Regexp === regex && (regex.options & Regexp::EXTENDED) == 0
+
+            source = regex.source
+            source.ascii_only? && START_ANCHORED_PATH_RE.match?(source)
+          end
+
+          def path_ignore_safe?(regex)
+            return false unless Regexp === regex && (regex.options & Regexp::EXTENDED) == 0
+
+            source = regex.source
+            source.ascii_only? && SAFE_IGNORE_PATH_RE.match?(source)
+          end
+        end
 
         attr_accessor :parent
 
@@ -41,9 +228,9 @@ module Rack
               if full_backtrace
                 stack_trace = format_full_backtrace(Kernel.caller)
               else
-                options = backtrace_filter_options(config)
-                backtrace = options[5] || options[6] ? Kernel.caller_locations : Kernel.caller
-                stack_trace = format_filtered_backtrace(backtrace, *options)
+                options = self.class.backtrace_filter_options(config)
+                backtrace = options.can_prefilter ? Kernel.caller_locations : Kernel.caller
+                stack_trace = format_filtered_backtrace(backtrace, options)
               end
             end
           end
@@ -132,36 +319,13 @@ module Rack
         def format_backtrace(backtrace, full_backtrace)
           return format_full_backtrace(backtrace) if full_backtrace
 
-          format_filtered_backtrace(backtrace, *backtrace_filter_options(Rack::MiniProfiler.config))
+          format_filtered_backtrace(
+            backtrace,
+            self.class.backtrace_filter_options(Rack::MiniProfiler.config),
+          )
         rescue StandardError
           # An optional backtrace must not prevent the SQL timing from being recorded.
           nil
-        end
-
-        def backtrace_filter_options(config)
-          remove = config.backtrace_remove
-          remove_is_string = String === remove
-          if remove_is_string && remove.empty?
-            remove = nil
-            remove_is_string = false
-          end
-          includes = config.backtrace_includes
-          ignores = config.backtrace_ignores
-          ignores = nil if Array === ignores && ignores.empty?
-          can_strip_path = remove.nil? || (remove_is_string && !remove.include?(":"))
-          pre_includes = prefilter_includes?(can_strip_path, includes)
-          safe_ignores = prefilter_ignores(can_strip_path, ignores)
-          include_has_caret =
-            pre_includes && includes.any? { |regex| regex.source.start_with?("^") }
-          [
-            remove,
-            remove_is_string,
-            includes,
-            ignores,
-            include_has_caret,
-            pre_includes,
-            safe_ignores,
-          ]
         end
 
         def format_full_backtrace(backtrace)
@@ -173,29 +337,34 @@ module Rack
           nil
         end
 
-        def format_filtered_backtrace(
-          backtrace,
-          remove,
-          remove_is_string,
-          includes,
-          ignores,
-          include_has_caret,
-          pre_includes,
-          safe_ignores
-        )
-          can_prefilter = pre_includes || safe_ignores
+        def format_filtered_backtrace(backtrace, options)
+          remove = options.remove
+          remove_is_string = options.remove_is_string
+          includes = options.includes
+          ignores = options.ignores
+          can_prefilter = options.can_prefilter
+          path_cache = options.path_cache
           stack_trace = +""
+
           backtrace.each do |frame|
             includes_checked = false
             if can_prefilter && Thread::Backtrace::Location === frame
               path = frame.path
-              if path && !path.include?("\n")
-                path = strip_backtrace_prefix(path, remove) if remove_is_string
-                if pre_includes && (!include_has_caret || !frame.label&.include?("\n"))
-                  next if includes.none? { |regex| regex.match?(path) }
+              if path
+                verdict = path_cache[path]
+                if verdict.nil?
+                  verdict = compute_path_verdict(path, options)
+                  path_cache.clear if path_cache.size >= MAX_PATH_CACHE_SIZE
+                  path_cache[path] = verdict
+                end
+
+                if verdict == VERDICT_DROP
+                  next
+                elsif verdict == VERDICT_DROP_UNLESS_LABEL_NEWLINE
+                  next unless frame.label&.include?("\n")
+                elsif verdict == VERDICT_KEEP_INCLUDES_CHECKED
                   includes_checked = true
                 end
-                next if safe_ignores && safe_ignores.any? { |regex| regex.match?(path) }
               end
             end
 
@@ -213,6 +382,31 @@ module Rack
           nil
         end
 
+        def compute_path_verdict(path, options)
+          return VERDICT_FALLBACK if path.include?("\n")
+
+          stripped = options.remove_is_string ? strip_backtrace_prefix(path, options.remove) : path
+
+          if options.pre_includes
+            if options.path_includes.any? { |regex| regex.match?(stripped) }
+              safe_ignores = options.path_safe_ignores
+              if safe_ignores && safe_ignores.any? { |regex| regex.match?(stripped) }
+                VERDICT_DROP
+              else
+                VERDICT_KEEP_INCLUDES_CHECKED
+              end
+            elsif options.include_has_caret
+              VERDICT_DROP_UNLESS_LABEL_NEWLINE
+            else
+              VERDICT_DROP
+            end
+          elsif options.path_safe_ignores.any? { |regex| regex.match?(stripped) }
+            VERDICT_DROP
+          else
+            VERDICT_FALLBACK
+          end
+        end
+
         def strip_backtrace_prefix(line, remove)
           if line.start_with?(remove)
             line = line.delete_prefix(remove)
@@ -221,32 +415,6 @@ module Rack
             line = line.gsub(remove, "")
           end
           line
-        end
-
-        def prefilter_includes?(can_strip_path, includes)
-          can_strip_path && Array === includes && !includes.empty? &&
-            includes.all? { |regex| start_anchored_path_regexp?(regex) }
-        end
-
-        def prefilter_ignores(can_strip_path, ignores)
-          return nil unless can_strip_path && Array === ignores && !ignores.empty?
-
-          safe = ignores.select { |regex| path_ignore_safe?(regex) }
-          safe unless safe.empty?
-        end
-
-        def start_anchored_path_regexp?(regex)
-          return false unless Regexp === regex && (regex.options & Regexp::EXTENDED) == 0
-
-          source = regex.source
-          source.ascii_only? && START_ANCHORED_PATH_RE.match?(source)
-        end
-
-        def path_ignore_safe?(regex)
-          return false unless Regexp === regex && (regex.options & Regexp::EXTENDED) == 0
-
-          source = regex.source
-          source.ascii_only? && SAFE_IGNORE_PATH_RE.match?(source)
         end
       end
     end

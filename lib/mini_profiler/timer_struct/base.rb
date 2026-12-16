@@ -23,13 +23,16 @@ module Rack
           attributes[name] = val
         end
 
-        def to_json(*a)
-          if a.empty?
+        UNSET = Object.new.freeze
+        private_constant :UNSET
+
+        def to_json(state = UNSET)
+          if state.equal?(UNSET)
             # this does could take in an option hash, but the only interesting there is max_nesting.
             #   if this becomes an option we could increase
             ::JSON.generate(@attributes, max_nesting: 100)
           else
-            @attributes.to_json(*a)
+            @attributes.to_json(state)
           end
         end
 

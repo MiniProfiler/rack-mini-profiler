@@ -7,7 +7,8 @@ class Rack::MiniProfiler::Context
                 :skip_backtrace,
                 :full_backtrace,
                 :discard,
-                :measure
+                :measure,
+                :render_stack
 
   def initialize(opts = {})
     opts["measure"] = true unless opts.key? "measure"

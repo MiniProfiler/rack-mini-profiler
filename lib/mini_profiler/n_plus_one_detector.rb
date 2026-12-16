@@ -24,21 +24,23 @@ module Rack
 
       def detect(root)
         @groups = {}
+        @group_list = []
         @shapes =
           Hash.new do |cache, text|
             cache[text] = Agent::SqlShape.parse(
               Agent::Analysis.decode_sql(text),
               only: "SELECT",
-            )&.key
+              key_only: true,
+            )
           end
         @first_frames =
-          Hash.new { |cache, trace| cache[trace] = Agent::Analysis.frames(trace, limit: 1).first }
+          Hash.new { |cache, trace| cache[trace] = Agent::Analysis.first_frame(trace) }
         @remaining = MAX_EVENTS
         @bytes = MAX_BYTES
         # Omit hints rather than report incomplete groups on large recordings.
         catch(:limit) do
           visit(root, [])
-          @groups.values.filter_map { |queries| { queries: queries } if queries.size >= THRESHOLD }
+          @group_list.filter_map { |queries| { queries: queries } if queries.size >= THRESHOLD }
         end
       end
 
@@ -46,21 +48,56 @@ module Rack
 
       def visit(timer, path)
         throw :limit if path.size >= MAX_DEPTH
-        queries = timer[:sql_timings] || []
-        @remaining -= 1 + queries.size
-        throw :limit if @remaining < 0
+        timer_attrs =
+          if Hash === timer
+            timer
+          elsif timer.respond_to?(:attributes)
+            timer.attributes
+          else
+            timer
+          end
+        queries = timer_attrs[:sql_timings]
+        if queries
+          qsize = queries.size
+          @remaining -= 1 + qsize
+          throw :limit if @remaining < 0
 
-        queries.each_with_index do |sql, index|
-          next if sql[:cached] || sql[:pipelined] || !sql[:formatted_command_string] || !timer[:id]
-
-          shape = @shapes[field(sql[:formatted_command_string])]
-          next unless shape
-
-          trace = field(sql[:stack_trace_snippet])
-          frame = @first_frames[trace] if trace
-          (@groups[[shape, frame || path]] ||= []) << [field(timer[:id]), index]
+          if qsize > 0 && (timer_id = timer_attrs[:id])
+            index = 0
+            while index < qsize
+              sql = queries[index]
+              attrs =
+                if Hash === sql
+                  sql
+                elsif sql.respond_to?(:attributes)
+                  sql.attributes
+                else
+                  sql
+                end
+              if !attrs[:cached] && !attrs[:pipelined] &&
+                   (command = attrs[:formatted_command_string])
+                shape = @shapes[field(command)]
+                if shape
+                  trace = field(attrs[:stack_trace_snippet])
+                  site = trace ? (@first_frames[trace] || path) : path
+                  by_site = (@groups[shape] ||= {})
+                  group = by_site[site]
+                  unless group
+                    group = []
+                    by_site[site] = group
+                    @group_list << group
+                  end
+                  group << [field(timer_id), index]
+                end
+              end
+              index += 1
+            end
+          end
+        else
+          @remaining -= 1
+          throw :limit if @remaining < 0
         end
-        timer[:children]&.each { |child| visit(child, path + [field(child[:name])]) }
+        timer_attrs[:children]&.each { |child| visit(child, path + [field(child[:name])]) }
       end
 
       def field(value)

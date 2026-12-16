@@ -4,6 +4,10 @@ module Rack
   class MiniProfiler
     class ClientSettings
       COOKIE_NAME = "__profilin"
+      COOKIE_NAME_BYTESIZE = COOKIE_NAME.bytesize
+      # Rack < 2.2.6.4 split cookies on /[;,] */n; newer Rack 2.2 and Rack 3 split on /[;] */n.
+      COMMA_COOKIE_SEPARATOR = ::Rack::Utils.parse_cookies_header("a=1,b=2").key?("b")
+      private_constant :COOKIE_NAME_BYTESIZE, :COMMA_COOKIE_SEPARATOR
 
       # BACKTRACE_DEFAULT means "no override": use config.default_backtrace_level
       BACKTRACE_DEFAULT = nil
@@ -25,8 +29,7 @@ module Rack
         @request = nil
         @cookie =
           if (raw_cookie = env["HTTP_COOKIE"]) && raw_cookie.include?(COOKIE_NAME)
-            @request = ::Rack::Request.new(env)
-            @request.cookies[COOKIE_NAME]
+            extract_cookie(env, raw_cookie)
           end
         @store = store
         @start = start
@@ -37,15 +40,15 @@ module Rack
 
         @allowed_tokens, @orig_auth_tokens = nil
 
-        if @cookie
-          @cookie
-            .split(",")
-            .map { |pair| pair.split("=") }
-            .each do |k, v|
-              @orig_disable_profiling = @disable_profiling = (v == "t") if k == "dp"
-              @backtrace_level = v.to_i if k == "bt"
-              @orig_auth_tokens = v.to_s.split("|") if k == "a"
-            end
+        if @cookie && @cookie.valid_encoding?
+          @cookie.split(",") do |pair|
+            next if pair == "p=t"
+
+            k, v = pair.split("=")
+            @orig_disable_profiling = @disable_profiling = (v == "t") if k == "dp"
+            @backtrace_level = v.to_i if k == "bt"
+            @orig_auth_tokens = v.to_s.split("|") if k == "a"
+          end
         end
 
         if !@backtrace_level.nil? && (@backtrace_level == 0 || @backtrace_level > BACKTRACE_NORMAL)
@@ -167,6 +170,61 @@ module Rack
       end
 
       private
+
+      def extract_cookie(env, raw_cookie)
+        if env["rack.request.cookie_string"] == raw_cookie &&
+             (cookie_hash = env["rack.request.cookie_hash"]).is_a?(Hash)
+          return cookie_hash[COOKIE_NAME]
+        end
+
+        if !raw_cookie.encoding.ascii_compatible? || !raw_cookie.valid_encoding? ||
+             (COMMA_COOKIE_SEPARATOR && raw_cookie.include?(","))
+          return (@request = ::Rack::Request.new(env)).cookies[COOKIE_NAME]
+        end
+
+        len = raw_cookie.bytesize
+        pos = 0
+        while (idx = raw_cookie.byteindex(COOKIE_NAME, pos))
+          valid_start =
+            if idx == 0
+              true
+            else
+              back = idx - 1
+              back -= 1 while back >= 0 && raw_cookie.getbyte(back) == 32
+              back >= 0 && raw_cookie.getbyte(back) == 59
+            end
+
+          if valid_start
+            after = idx + COOKIE_NAME_BYTESIZE
+            if after == len || raw_cookie.getbyte(after) == 59
+              return nil
+            elsif raw_cookie.getbyte(after) == 61
+              val_start = after + 1
+              val_end = raw_cookie.byteindex(";", val_start) || len
+              raw_val = raw_cookie.byteslice(val_start, val_end - val_start)
+              if raw_val.getbyte(0) == 34
+                return (@request = ::Rack::Request.new(env)).cookies[COOKIE_NAME]
+              end
+
+              return unescape_cookie_value(raw_val)
+            end
+          end
+
+          pos = idx + COOKIE_NAME_BYTESIZE
+        end
+
+        nil
+      end
+
+      def unescape_cookie_value(raw_val)
+        if !raw_val.include?("%") && !raw_val.include?("+") && raw_val.encoding == Encoding::UTF_8
+          return raw_val
+        end
+
+        ::Rack::Utils.unescape(raw_val)
+      rescue StandardError
+        raw_val
+      end
 
       def verbose_backtrace_override?(level)
         level && level != BACKTRACE_NONE &&

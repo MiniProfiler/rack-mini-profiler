@@ -34,7 +34,26 @@ module Rack
 
     TRACE_FILTER_MAX_BYTES = 1024
     TRACE_FILTER_TIMEOUT = 0.05 # seconds per match
-    private_constant :TRACE_FILTER_MAX_BYTES, :TRACE_FILTER_TIMEOUT
+    BASE_TAG_RE = %r{<base[\s/>]}in
+    BASE_SCAN_SMALL_CHUNK_BYTES = 4096
+    BASE_SCAN_BUFFER_BYTES = 16_384
+    HAS_APPEND_AS_BYTES = String.method_defined?(:append_as_bytes)
+    CLOSING_BODY_RE = %r{</body>}i
+    CLOSING_HTML_RE = %r{</html>}i
+    CLOSING_BODY_RE_BIN = %r{</body>}in
+    CLOSING_HTML_RE_BIN = %r{</html>}in
+    UNSET_USER = Object.new.freeze
+    private_constant :TRACE_FILTER_MAX_BYTES,
+                     :TRACE_FILTER_TIMEOUT,
+                     :BASE_TAG_RE,
+                     :BASE_SCAN_SMALL_CHUNK_BYTES,
+                     :BASE_SCAN_BUFFER_BYTES,
+                     :HAS_APPEND_AS_BYTES,
+                     :CLOSING_BODY_RE,
+                     :CLOSING_HTML_RE,
+                     :CLOSING_BODY_RE_BIN,
+                     :CLOSING_HTML_RE_BIN,
+                     :UNSET_USER
 
     class << self
       include Rack::MiniProfiler::ProfilingMethods
@@ -515,7 +534,7 @@ module Rack
       nil
     end
 
-    def inject_profiler(env, status, headers, body)
+    def inject_profiler(env, status, headers, body, page_user: UNSET_USER)
       # mini profiler is meddling with stuff, we can not cache cause we will get incorrect data
       # Rack::ETag has already inserted some nonesense in the chain
       content_type = headers[Rack::CONTENT_TYPE]
@@ -543,7 +562,14 @@ module Rack
 
       ids_header = nil
       if headers.is_a?(Hash)
-        ids_header = ids_comma_separated(env)
+        ids_header =
+          (
+            if page_user.equal?(UNSET_USER)
+              ids_comma_separated(env)
+            else
+              ids_for_user(page_user).join(",")
+            end
+          )
         headers["x-miniprofiler-ids"] = ids_header
       end
 
@@ -552,65 +578,105 @@ module Rack
         # chunk sizes. Leave enumeration and close to the server.
         return if headers.any? { |name, _| name.casecmp?(Rack::TRANSFER_ENCODING) }
 
-        response = Rack::Response.new([], status, headers)
         fragments = String === body ? [body] : body
         chunks = []
         absolute_urls = false
-        tail = "".b
+        buf = nil
+        total_bytes = 0
         fragments.each do |fragment|
+          # Snapshot mutable fragments before measuring/scanning in case the
+          # body reuses a single buffer or yields the same String twice.
+          fragment = fragment.dup unless fragment.frozen?
           chunks << fragment
-          # A <base> can redirect even root-relative URLs. Track a 5-byte ASCII
-          # tail so tags split across tiny fragments are detected safely.
-          unless absolute_urls
-            bytes = fragment.b
-            absolute_urls =
-              bytes.match?(%r{<base[\s/>]}i) ||
-                (!tail.empty? && (tail + bytes.byteslice(0, 5)).match?(%r{<base[\s/>]}i))
-            window = bytes.bytesize >= 5 ? bytes : tail + bytes
-            tail = window.byteslice([window.bytesize - 5, 0].max, 5)
+          len = fragment.bytesize
+          total_bytes += len
+          next if absolute_urls || len == 0
+
+          # A <base> can redirect even root-relative URLs. Batch small chunks
+          # into one binary buffer and retain its last 5 bytes across flushes
+          # and chunk boundaries so split tags are caught with a single regex.
+          if len < BASE_SCAN_SMALL_CHUNK_BYTES
+            buf ||= String.new(encoding: Encoding::ASCII_8BIT, capacity: BASE_SCAN_BUFFER_BYTES)
+            if HAS_APPEND_AS_BYTES
+              buf.append_as_bytes(fragment)
+            else
+              buf << (fragment.encoding == Encoding::ASCII_8BIT ? fragment : fragment.b)
+            end
+            if buf.bytesize >= BASE_SCAN_BUFFER_BYTES
+              if BASE_TAG_RE.match?(buf)
+                absolute_urls = true
+                next
+              end
+              buf.bytesplice(0, buf.bytesize - 5, "")
+            end
+          else
+            if buf && !buf.empty?
+              append_bytes(buf, fragment, 0, 5)
+              if BASE_TAG_RE.match?(buf)
+                absolute_urls = true
+                next
+              end
+              buf.clear
+            end
+            bytes = fragment.encoding == Encoding::ASCII_8BIT ? fragment : fragment.b
+            if BASE_TAG_RE.match?(bytes)
+              absolute_urls = true
+              next
+            end
+            buf ||= String.new(encoding: Encoding::ASCII_8BIT, capacity: 10)
+            append_bytes(buf, fragment, len - 5, 5)
           end
         end
+        absolute_urls = true if !absolute_urls && buf && buf.bytesize >= 6 &&
+          BASE_TAG_RE.match?(buf)
         body.close if body.respond_to? :close
 
         target_index = nil
-        insert_index = nil
+        insert_byte_index = nil
         (chunks.length - 1).downto(0) do |i|
-          chunk = chunks[i]
-          if (pos = chunk.rindex(%r{</body>}i) || chunk.rindex(%r{</html>}i))
+          if (pos = closing_tag_byte_index(chunks[i]))
             target_index = i
-            insert_index = pos
+            insert_byte_index = pos
             break
           end
         end
         if target_index
           script = get_profile_script(env, headers, absolute_urls: absolute_urls, ids: ids_header)
+          before_size = chunks[target_index].bytesize
+          chunks[target_index] = inject(chunks[target_index], script, byte_index: insert_byte_index)
+          total_bytes += chunks[target_index].bytesize - before_size
         end
-        chunks.each_with_index do |fragment, index|
-          response.write(
-            index == target_index ? inject(fragment, script, index: insert_index) : fragment,
-          )
-        end
+        response = Rack::Response.new(chunks, status, headers)
+        response.set_header(Rack::CONTENT_LENGTH, total_bytes.to_s) unless chunks.empty?
         response.finish
       else
         nil
       end
     end
 
-    def inject(fragment, script = nil, index: nil)
+    def inject(fragment, script = nil, index: nil, byte_index: nil)
       # find explicit or implicit body
-      index ||= fragment.rindex(%r{</body>}i) || fragment.rindex(%r{</html>}i)
-      if index
+      byte_index = closing_tag_byte_index(fragment) if index.nil? && byte_index.nil?
+      if index || byte_index
         script ||= yield
         # if for whatever crazy reason we dont get a utf string,
         #   just force the encoding, no utf in the mp scripts anyway
-        if script.respond_to?(:encoding) && script.respond_to?(:force_encoding)
+        if script.respond_to?(:encoding) && script.respond_to?(:force_encoding) &&
+             script.encoding != fragment.encoding
+          script = script.dup if script.frozen?
           script = script.force_encoding(fragment.encoding)
         end
 
         safe_script = script
         safe_script = script.html_safe if script.respond_to?(:html_safe)
+        return fragment if safe_script.empty?
 
-        fragment.insert(index, safe_script)
+        fragment = fragment.dup if fragment.frozen?
+        if byte_index
+          fragment.bytesplice(byte_index, 0, safe_script)
+        else
+          fragment.insert(index, safe_script)
+        end
       else
         fragment
       end
@@ -648,9 +714,10 @@ module Rack
 
       body << "\n\nInternals\n---------------\n"
       body << "Storage Provider #{config.storage_instance}\n"
-      body << "User #{user(env)}\n"
+      current_user = user(env)
+      body << "User #{current_user}\n"
       begin
-        body << config.storage_instance.diagnostics(user(env))
+        body << config.storage_instance.diagnostics(current_user)
       rescue StandardError
         "no diagnostics implemented for storage"
       end
@@ -745,12 +812,7 @@ module Rack
     end
 
     def ids(env)
-      all = ([current.page_struct[:id]] + (@storage.get_unviewed_ids(user(env)) || [])).uniq
-      if all.size > @config.max_traces_to_show
-        all = all[0...@config.max_traces_to_show]
-        @storage.set_all_unviewed(user(env), all)
-      end
-      all
+      ids_for_user(user(env))
     end
 
     def ids_comma_separated(env)
@@ -859,10 +921,38 @@ module Rack
       status, headers, body = response
       return response if status < 200
 
-      inject_profiler(env, status, headers, body) || response
+      inject_profiler(env, status, headers, body, page_user: page[:user]) || response
     rescue Exception => e
       @config.storage_failure&.call(e)
       response
+    end
+
+    def ids_for_user(current_user)
+      all = ([current.page_struct[:id]] + (@storage.get_unviewed_ids(current_user) || [])).uniq
+      if all.size > @config.max_traces_to_show
+        all = all[0...@config.max_traces_to_show]
+        @storage.set_all_unviewed(current_user, all)
+      end
+      all
+    end
+
+    def closing_tag_byte_index(chunk)
+      return nil unless chunk.encoding.ascii_compatible?
+
+      if chunk.valid_encoding?
+        chunk.byterindex(CLOSING_BODY_RE) || chunk.byterindex(CLOSING_HTML_RE)
+      else
+        bytes = chunk.b
+        bytes.rindex(CLOSING_BODY_RE_BIN) || bytes.rindex(CLOSING_HTML_RE_BIN)
+      end
+    end
+
+    def append_bytes(buf, str, offset, count)
+      i = 0
+      while i < count
+        buf << str.getbyte(offset + i)
+        i += 1
+      end
     end
 
     def save_report(env, page, report)

@@ -3,6 +3,43 @@
 module Rack
   class MiniProfiler
     module ProfilingMethods
+      SIMPLE_METHOD_NAME_RE = /\A[a-zA-Z_][a-zA-Z0-9_]*[?!]?\z/
+      PUNCTUATED_METHOD_NAME_RE = /\A([a-zA-Z_][a-zA-Z0-9_]*)([?!])\z/
+      HELPER_MUTEX = Mutex.new
+      LABEL_HELPERS = ObjectSpace::WeakKeyMap.new
+      private_constant :SIMPLE_METHOD_NAME_RE,
+                       :PUNCTUATED_METHOD_NAME_RE,
+                       :HELPER_MUTEX,
+                       :LABEL_HELPERS
+
+      @helper_seq = 0
+      class << self
+        def unique_helper_name(klass, prefix)
+          loop do
+            id = HELPER_MUTEX.synchronize { @helper_seq += 1 }
+            candidate = :"#{prefix}#{id}"
+            unless klass.method_defined?(candidate) || klass.private_method_defined?(candidate)
+              return candidate
+            end
+          end
+        end
+
+        def register_label_helper(klass, with_profiling, name_helper)
+          HELPER_MUTEX.synchronize { (LABEL_HELPERS[klass] ||= {})[with_profiling] = name_helper }
+        end
+
+        def unregister_label_helper(klass, with_profiling)
+          HELPER_MUTEX.synchronize do
+            helpers = LABEL_HELPERS[klass]
+            return nil unless helpers
+
+            helper = helpers.delete(with_profiling)
+            LABEL_HELPERS.delete(klass) if helpers.empty?
+            helper
+          end
+        end
+      end
+
       # A local query or a continuation of a pipelined batch adds no client exchange.
       def record_sql(query, elapsed_ms, params = nil, cached = nil, round_trips: 1)
         return unless current && current.current_timer
@@ -54,15 +91,26 @@ module Rack
       end
 
       def unprofile_method(klass, method)
-        clean = clean_method_name(method)
+        with_profiling, without_profiling = profiling_method_names(method)
 
-        with_profiling = ("#{clean}_with_mini_profiler").intern
-        without_profiling = ("#{clean}_without_mini_profiler").intern
-
-        if klass.send :method_defined?, with_profiling
+        if klass.method_defined?(with_profiling) || klass.private_method_defined?(with_profiling)
+          visibility =
+            if klass.private_method_defined?(without_profiling)
+              :private
+            elsif klass.protected_method_defined?(without_profiling)
+              :protected
+            end
           klass.send :alias_method, method, without_profiling
+          klass.send(visibility, method) if visibility
           klass.send :remove_method, with_profiling
           klass.send :remove_method, without_profiling
+          if (name_helper = ProfilingMethods.unregister_label_helper(klass, with_profiling)) &&
+               (
+                 klass.method_defined?(name_helper, false) ||
+                   klass.private_method_defined?(name_helper, false)
+               )
+            klass.send :remove_method, name_helper
+          end
         end
       end
 
@@ -76,52 +124,100 @@ module Rack
 
       def profile_method(klass, method, type = :profile, &blk)
         default_name = type == :counter ? method.to_s : default_method_label(klass, method)
-        clean = clean_method_name(method)
+        with_profiling, without_profiling = profiling_method_names(method)
 
-        with_profiling = ("#{clean}_with_mini_profiler").intern
-        without_profiling = ("#{clean}_without_mini_profiler").intern
-
-        if klass.send :method_defined?, with_profiling
+        if klass.method_defined?(with_profiling) || klass.private_method_defined?(with_profiling)
           return # dont double profile
         end
 
-        klass.send :alias_method, without_profiling, method
-        klass.send :define_method, with_profiling do |*args, &orig|
-          return self.send without_profiling, *args, &orig unless Rack::MiniProfiler.current
-
-          name = default_name
-          if blk
-            name =
-              if respond_to?(:instance_exec)
-                instance_exec(*args, &blk)
-              else
-                # deprecated in Rails 4.x
-                blk.bind(self).call(*args)
-              end
+        visibility =
+          if klass.private_method_defined?(method)
+            :private
+          elsif klass.protected_method_defined?(method)
+            :protected
           end
 
-          parent_timer = Rack::MiniProfiler.current.current_timer
+        klass.send :alias_method, without_profiling, method
 
-          if type == :counter
-            start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-            begin
-              self.send without_profiling, *args, &orig
-            ensure
-              duration_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start).to_f * 1000
-              parent_timer.add_custom(name, duration_ms, Rack::MiniProfiler.current.page_struct)
-            end
+        simple_name =
+          SIMPLE_METHOD_NAME_RE.match?(with_profiling.name) &&
+            SIMPLE_METHOD_NAME_RE.match?(without_profiling.name)
+        def_name =
+          if simple_name
+            with_profiling
           else
-            Rack::MiniProfiler.current.current_timer = current_timer = parent_timer.add_child(name)
-            begin
-              self.send without_profiling, *args, &orig
-            ensure
-              current_timer.record_time
-              Rack::MiniProfiler.current.current_timer = parent_timer
-            end
+            ProfilingMethods.unique_helper_name(klass, "__mini_profiler_tmp_")
+          end
+        call_original =
+          if simple_name
+            "#{without_profiling}(...)"
+          else
+            "__send__(#{without_profiling.inspect}, ...)"
+          end
+
+        name_helper = nil
+        if blk
+          name_helper = ProfilingMethods.unique_helper_name(klass, "__mini_profiler_label_")
+          klass.send(:define_method, name_helper) do |*args, **kwargs, &_orig|
+            instance_exec(*args, **kwargs, &blk)
+          end
+          klass.send(:private, name_helper)
+          name_expr = "#{name_helper}(...)"
+        else
+          name_expr = default_name.inspect
+        end
+
+        body =
+          if type == :counter
+            <<~RUBY
+              def #{def_name}(...)
+                current = ::Rack::MiniProfiler.current
+                return #{call_original} unless current
+
+                name = #{name_expr}
+                parent_timer = current.current_timer
+                start = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+                begin
+                  #{call_original}
+                ensure
+                  duration_ms = (::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - start).to_f * 1000
+                  parent_timer.add_custom(name, duration_ms, current.page_struct)
+                end
+              end
+            RUBY
+          else
+            <<~RUBY
+              def #{def_name}(...)
+                current = ::Rack::MiniProfiler.current
+                return #{call_original} unless current
+
+                name = #{name_expr}
+                parent_timer = current.current_timer
+                current.current_timer = current_timer = parent_timer.add_child(name)
+                begin
+                  #{call_original}
+                ensure
+                  current_timer.record_time
+                  current.current_timer = parent_timer
+                end
+              end
+            RUBY
+          end
+
+        klass.module_eval(body, __FILE__, __LINE__ + 1)
+        unless simple_name
+          begin
+            klass.send(:alias_method, with_profiling, def_name)
+          ensure
+            klass.send(:remove_method, def_name)
           end
         end
-        klass.send(:ruby2_keywords, with_profiling) if klass.respond_to?(:ruby2_keywords, true)
+        ProfilingMethods.register_label_helper(klass, with_profiling, name_helper) if name_helper
         klass.send :alias_method, method, with_profiling
+        if visibility
+          klass.send(visibility, method)
+          klass.send(visibility, with_profiling)
+        end
       end
 
       def profile_singleton_method(klass, method, type = :profile, &blk)
@@ -161,8 +257,16 @@ module Rack
 
       private
 
-      def clean_method_name(method)
-        method.to_s.gsub(/[\?\!]/, "")
+      def profiling_method_names(method)
+        name = method.to_s
+        if (match = PUNCTUATED_METHOD_NAME_RE.match(name))
+          [
+            :"#{match[1]}_with_mini_profiler#{match[2]}",
+            :"#{match[1]}_without_mini_profiler#{match[2]}",
+          ]
+        else
+          [:"#{name}_with_mini_profiler", :"#{name}_without_mini_profiler"]
+        end
       end
 
       # "Foo.bar" for a singleton method of a named class or module, rather

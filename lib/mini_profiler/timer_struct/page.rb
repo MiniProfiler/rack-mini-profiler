@@ -10,6 +10,74 @@ module Rack
       #     :has_many TimerStruct::Custom children
       class Page < TimerStruct::Base
         STORAGE_MAX_NESTING = 1000
+        UTF_8 = Encoding::UTF_8
+        KNOWN_STORAGE_SYMBOLS =
+          %i[
+            id
+            name
+            started
+            started_at
+            machine_name
+            level
+            user
+            has_user_viewed
+            client_timings
+            duration_milliseconds
+            has_trivial_timings
+            has_all_trivial_timings
+            trivial_duration_threshold_milliseconds
+            head
+            sql_count
+            cached_sql_count
+            db_round_trips
+            duration_milliseconds_in_sql
+            has_sql_timings
+            has_duplicate_sql_timings
+            executed_readers
+            executed_scalars
+            executed_non_queries
+            custom_timing_names
+            custom_timing_stats
+            custom_fields
+            has_flamegraph
+            flamegraph
+            request_method
+            request_path
+            root
+            has_memory_report
+            memory_report
+            duration_without_children_milliseconds
+            start_milliseconds
+            parent_timing_id
+            children
+            has_children
+            key_values
+            sql_timings
+            sql_timings_duration_milliseconds
+            is_trivial
+            is_root
+            depth
+            custom_timings
+            execute_type
+            formatted_command_string
+            stack_trace_snippet
+            first_fetch_duration_milliseconds
+            parameters
+            row_count
+            class_name
+            cached
+            is_duplicate
+            type
+            commands
+            count
+            duration
+            round_trips
+            redirect_count
+            timings
+          ].each_with_object({}.compare_by_identity) { |sym, map| map[sym] = true }.freeze
+        STORAGE_STRING_TO_SYMBOL =
+          KNOWN_STORAGE_SYMBOLS.keys.each_with_object({}) { |sym, map| map[sym.name] = sym }.freeze
+        private_constant :UTF_8, :KNOWN_STORAGE_SYMBOLS, :STORAGE_STRING_TO_SYMBOL
 
         class << self
           def owner(value)
@@ -75,9 +143,9 @@ module Rack
           end
 
           def restore_attributes!(hash)
-            attrs = symbolize_keys(hash)
+            attrs = symbolize_storage_keys(hash)
             attrs[:root] = restore_request!(attrs[:root]) if Hash === attrs[:root]
-            attrs[:client_timings] = symbolize_keys(attrs[:client_timings]) if Hash ===
+            attrs[:client_timings] = symbolize_storage_keys(attrs[:client_timings]) if Hash ===
               attrs[:client_timings]
             restore_timing_stats!(attrs)
             attrs
@@ -105,16 +173,16 @@ module Rack
           def restore_request!(hash)
             return hash unless Hash === hash
 
-            request = symbolize_keys(hash)
+            request = symbolize_storage_keys(hash)
             if Array === request[:children]
               request[:children].map! { |child| restore_request!(child) }
             end
             if Array === request[:sql_timings]
-              request[:sql_timings].map! { |timing| symbolize_keys(timing) }
+              request[:sql_timings].map! { |timing| symbolize_storage_keys(timing) }
             end
             if Hash === request[:custom_timings] && !request[:custom_timings].empty?
               request[:custom_timings].each_value do |timings|
-                timings.map! { |timing| symbolize_keys(timing) } if Array === timings
+                timings.map! { |timing| symbolize_storage_keys(timing) } if Array === timings
               end
             end
             restore_timing_stats!(request)
@@ -131,14 +199,24 @@ module Rack
 
           def restore_timing_stats!(attrs)
             if Hash === attrs[:custom_timing_stats] && !attrs[:custom_timing_stats].empty?
-              attrs[:custom_timing_stats].transform_values! { |stats| symbolize_keys(stats) }
+              attrs[:custom_timing_stats].transform_values! do |stats|
+                symbolize_storage_keys(stats)
+              end
             end
           end
 
           def symbolize_keys(hash)
             return hash unless Hash === hash
 
-            hash.transform_keys { |key| String === key ? key.to_sym : key }
+            hash.transform_keys(STORAGE_STRING_TO_SYMBOL) do |key|
+              String === key ? key.to_sym : key
+            end
+          end
+
+          def symbolize_storage_keys(hash)
+            return hash unless Hash === hash
+
+            hash.transform_keys(STORAGE_STRING_TO_SYMBOL) { |key| key.to_sym }
           end
         end
 
@@ -306,11 +384,11 @@ module Rack
           return false unless trusted_timer_struct?(root) || root.instance_of?(Hash)
           return false unless finite_storage_number?(root[:duration_milliseconds])
 
-          fast_storage_hash?(@attributes, 0, symbols_only: true)
+          fast_storage_hash?(@attributes, 0, true)
         end
 
         def trusted_timer_struct?(value)
-          value.instance_of?(TimerStruct::Request) || value.instance_of?(TimerStruct::Sql) ||
+          value.instance_of?(TimerStruct::Sql) || value.instance_of?(TimerStruct::Request) ||
             value.instance_of?(TimerStruct::Custom) || value.instance_of?(TimerStruct::Client)
         end
 
@@ -321,48 +399,55 @@ module Rack
         def fast_storage_value?(value, depth)
           return false if depth > STORAGE_MAX_NESTING
 
-          case value
-          when Integer, TrueClass, FalseClass, NilClass
+          if Integer === value || nil.equal?(value) || false.equal?(value) || true.equal?(value)
             true
-          when Float
-            value.finite?
-          when String
+          elsif String === value
             utf8_storage_string?(value)
-          when Symbol
-            utf8_storage_symbol?(value)
-          when TimerStruct::Base
-            return false unless trusted_timer_struct?(value)
-            fast_storage_hash?(value.attributes, depth + 1, symbols_only: true)
-          when Hash
-            return false unless value.instance_of?(Hash)
-            fast_storage_hash?(value, depth + 1)
-          when Array
-            return false unless value.instance_of?(Array)
-            fast_storage_array?(value, depth + 1)
+          elsif Float === value
+            value.finite?
+          elsif TimerStruct::Base === value
+            trusted_timer_struct?(value) && fast_storage_hash?(value.attributes, depth + 1, true)
+          elsif Array === value
+            value.instance_of?(Array) && fast_storage_array?(value, depth + 1)
+          elsif Hash === value
+            value.instance_of?(Hash) && fast_storage_hash?(value, depth + 1, false)
+          elsif Symbol === value
+            KNOWN_STORAGE_SYMBOLS[value] || utf8_storage_symbol?(value)
           else
             false
           end
         end
 
-        def fast_storage_hash?(hash, depth, symbols_only: false)
-          return false unless hash.instance_of?(Hash)
+        def fast_storage_hash?(hash, depth, symbols_only = false)
+          return false unless Hash === hash && hash.instance_of?(Hash)
           return true if hash.empty?
 
           next_depth = depth + 1
           return false if next_depth > STORAGE_MAX_NESTING
 
+          if symbols_only
+            hash.each do |key, value|
+              unless KNOWN_STORAGE_SYMBOLS[key]
+                return false unless Symbol === key && utf8_storage_symbol?(key)
+              end
+
+              return false unless fast_storage_value?(value, next_depth)
+            end
+            return true
+          end
+
           key_kind = nil
           hash.each do |key, value|
-            if Symbol === key
+            if KNOWN_STORAGE_SYMBOLS[key]
+              kind = 1
+            elsif Symbol === key
               return false unless utf8_storage_symbol?(key)
-              kind = :sym
-            elsif symbols_only
-              return false
-            elsif key.instance_of?(String)
+              kind = 1
+            elsif String === key
               return false unless utf8_storage_string?(key)
-              kind = :str
+              kind = 2
             elsif Integer === key
-              kind = :int
+              kind = 3
             else
               return false
             end
@@ -392,13 +477,13 @@ module Rack
         end
 
         def utf8_storage_string?(value)
-          value.instance_of?(String) && (value.encoding == Encoding::UTF_8 || value.ascii_only?) &&
+          value.instance_of?(String) && (value.encoding == UTF_8 || value.ascii_only?) &&
             value.valid_encoding?
         end
 
         def utf8_storage_symbol?(value)
           name = value.name
-          (name.encoding == Encoding::UTF_8 || name.ascii_only?) && name.valid_encoding?
+          (name.encoding == UTF_8 || name.ascii_only?) && name.valid_encoding?
         end
 
         def generate_json(candidates = nil)

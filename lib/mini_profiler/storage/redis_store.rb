@@ -15,6 +15,9 @@ module Rack
         @prefix = @args.delete(:prefix) || "MPRedisStore"
         @redis_connection = @args.delete(:connection)
         @expires_in_seconds = @args.delete(:expires_in) || EXPIRES_IN_SECONDS
+        @unviewed_lua_disabled = false
+        @snapshots_cycle = nil
+        @snapshots_cycle_lock = Mutex.new
       end
 
       def save(page_struct)
@@ -57,37 +60,82 @@ module Rack
         rows.reject.with_index { |_, i| ttls[i] == -2 }
       end
 
+      SET_UNVIEWED_LUA = <<~LUA
+        local user_key = KEYS[1]
+        local page_key = KEYS[2]
+        local id = ARGV[1]
+        local now = tonumber(ARGV[2])
+        local expires_in = tonumber(ARGV[3])
+        local ttl = redis.call("TTL", page_key)
+        if ttl >= 0 then
+          redis.call("ZADD", user_key, now + ttl, id)
+        elseif ttl == -1 then
+          redis.call("ZADD", user_key, now + expires_in, id)
+        end
+        redis.call("EXPIRE", user_key, ARGV[3])
+      LUA
+
+      SET_UNVIEWED_LUA_SHA = Digest::SHA1.hexdigest(SET_UNVIEWED_LUA)
+
       def set_unviewed(user, id)
-        key = user_key(user)
-        ttl = redis.ttl(prefixed_id(id))
-        now = wall_time
-        redis.pipelined do |pipe|
-          if ttl >= 0
-            pipe.zadd(key, now + ttl, id)
-          elsif ttl == -1
-            pipe.zadd(key, now + @expires_in_seconds, id)
-          end
-          pipe.expire(key, @expires_in_seconds)
+        return set_unviewed_without_lua(user, id) if @unviewed_lua_disabled
+
+        begin
+          cached_redis_eval(
+            SET_UNVIEWED_LUA,
+            SET_UNVIEWED_LUA_SHA,
+            keys: [user_key(user), prefixed_id(id)],
+            argv: [id.to_s, wall_time.to_s, @expires_in_seconds.to_s],
+          )
+        rescue ::Redis::CommandError
+          @unviewed_lua_disabled = true
+          set_unviewed_without_lua(user, id)
         end
       end
+
+      SET_ALL_UNVIEWED_LUA = <<~LUA
+        local user_key = KEYS[1]
+        local now = tonumber(ARGV[1])
+        local expires_in = tonumber(ARGV[2])
+        redis.call("DEL", user_key)
+        local added = false
+        for i = 2, #KEYS do
+          local ttl = redis.call("TTL", KEYS[i])
+          if ttl >= 0 then
+            redis.call("ZADD", user_key, now + ttl, ARGV[i + 1])
+            added = true
+          elseif ttl == -1 then
+            redis.call("ZADD", user_key, now + expires_in, ARGV[i + 1])
+            added = true
+          end
+        end
+        if added then
+          redis.call("EXPIRE", user_key, ARGV[2])
+        end
+      LUA
+
+      SET_ALL_UNVIEWED_LUA_SHA = Digest::SHA1.hexdigest(SET_ALL_UNVIEWED_LUA)
 
       def set_all_unviewed(user, ids)
         key = user_key(user)
         return redis.del(key) if ids.empty?
+        return set_all_unviewed_without_lua(user, ids) if @unviewed_lua_disabled
 
-        ttls = redis.pipelined { |pipe| ids.each { |id| pipe.ttl(prefixed_id(id)) } }
-        now = wall_time
-        redis.pipelined do |pipe|
-          pipe.del(key)
-          ids.each_with_index do |id, i|
-            ttl = ttls[i]
-            if ttl >= 0
-              pipe.zadd(key, now + ttl, id)
-            elsif ttl == -1
-              pipe.zadd(key, now + @expires_in_seconds, id)
-            end
-          end
-          pipe.expire(key, @expires_in_seconds)
+        keys = Array.new(ids.size + 1)
+        argv = Array.new(ids.size + 2)
+        keys[0] = key
+        argv[0] = wall_time.to_s
+        argv[1] = @expires_in_seconds.to_s
+        ids.each_with_index do |id, i|
+          keys[i + 1] = prefixed_id(id)
+          argv[i + 2] = id.to_s
+        end
+
+        begin
+          cached_redis_eval(SET_ALL_UNVIEWED_LUA, SET_ALL_UNVIEWED_LUA_SHA, keys: keys, argv: argv)
+        rescue ::Redis::CommandError
+          @unviewed_lua_disabled = true
+          set_all_unviewed_without_lua(user, ids)
         end
       end
 
@@ -151,26 +199,20 @@ unviewed_ids: #{get_unviewed_ids(user)}
         [key1, key2].compact
       end
 
-      COUNTER_LUA = <<~LUA
-        if redis.call("INCR", KEYS[1]) % ARGV[1] == 0 then
-          redis.call("DEL", KEYS[1])
-          return 1
-        else
-          return 0
-        end
-      LUA
-
-      COUNTER_LUA_SHA = Digest::SHA1.hexdigest(COUNTER_LUA)
-
+      # Process-local counter avoids a Redis round trip on every unprofiled request.
+      # Lazily randomizing the initial phase in 0...period keeps the aggregate sampling
+      # rate unbiased at 1 / period even for short-lived workers recycled before `period` requests.
       def should_take_snapshot?(period)
-        1 ==
-          cached_redis_eval(
-            COUNTER_LUA,
-            COUNTER_LUA_SHA,
-            reraise: false,
-            keys: [snapshot_counter_key()],
-            argv: [period],
-          )
+        @snapshots_cycle_lock.synchronize do
+          @snapshots_cycle = period > 1 ? rand(period) : 0 if @snapshots_cycle.nil?
+          @snapshots_cycle += 1
+          if @snapshots_cycle % period == 0
+            @snapshots_cycle = 0
+            true
+          else
+            false
+          end
+        end
       end
 
       PUSH_SNAPSHOT_LUA = <<~LUA
@@ -338,6 +380,38 @@ unviewed_ids: #{get_unviewed_ids(user)}
         "#{@prefix}-#{user}-v2"
       end
 
+      def set_unviewed_without_lua(user, id)
+        key = user_key(user)
+        ttl = redis.ttl(prefixed_id(id))
+        now = wall_time
+        redis.pipelined do |pipe|
+          if ttl >= 0
+            pipe.zadd(key, now + ttl, id)
+          elsif ttl == -1
+            pipe.zadd(key, now + @expires_in_seconds, id)
+          end
+          pipe.expire(key, @expires_in_seconds)
+        end
+      end
+
+      def set_all_unviewed_without_lua(user, ids)
+        key = user_key(user)
+        ttls = redis.pipelined { |pipe| ids.each { |id| pipe.ttl(prefixed_id(id)) } }
+        now = wall_time
+        redis.pipelined do |pipe|
+          pipe.del(key)
+          ids.each_with_index do |id, i|
+            ttl = ttls[i]
+            if ttl >= 0
+              pipe.zadd(key, now + ttl, id)
+            elsif ttl == -1
+              pipe.zadd(key, now + @expires_in_seconds, id)
+            end
+          end
+          pipe.expire(key, @expires_in_seconds)
+        end
+      end
+
       def prefixed_id(id)
         # Metadata keys all start with a dash after the store prefix.
         "#{@prefix}:page:#{id}"
@@ -353,10 +427,6 @@ unviewed_ids: #{get_unviewed_ids(user)}
             require "redis" unless defined?(Redis)
             Redis.new(@args)
           end
-      end
-
-      def snapshot_counter_key
-        @snapshot_counter_key ||= "#{@prefix}-mini-profiler-snapshots-counter"
       end
 
       def group_snapshot_zset_key(group_name)
@@ -401,9 +471,10 @@ unviewed_ids: #{get_unviewed_ids(user)}
 
       # only used in tests
       def wipe_snapshots_data
+        @snapshots_cycle_lock.synchronize { @snapshots_cycle = 0 }
         keys = redis.keys(group_snapshot_hash_key("*"))
         keys += redis.keys(group_snapshot_zset_key("*"))
-        redis.del(keys, snapshot_overview_zset_key, snapshot_counter_key)
+        redis.del(keys, snapshot_overview_zset_key)
       end
     end
   end

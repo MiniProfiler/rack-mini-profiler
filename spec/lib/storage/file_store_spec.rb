@@ -320,6 +320,76 @@ describe Rack::MiniProfiler::FileStore do
         expect(Rack::MiniProfiler::TimerStruct::Page).not_to receive(:from_storage_json)
         expect(@store.load("does-not-exist")).to be_nil
       end
+
+      it "reflects updates written by another FileStore instance on the same directory" do
+        other = described_class.new(path: @path)
+        store_page("P1")
+        @store.set_unviewed("alice", "P1")
+        expect(other.get_unviewed_ids("alice")).to eq(["P1"])
+
+        page2 = Rack::MiniProfiler::TimerStruct::Page.new({})
+        page2[:id] = "P2"
+        other.save(page2)
+        other.set_unviewed("alice", "P2")
+        expect(@store.get_unviewed_ids("alice")).to eq(%w[P1 P2])
+
+        other.set_viewed("alice", "P1")
+        expect(@store.get_unviewed_ids("alice")).to eq(["P2"])
+
+        tokens = @store.allowed_tokens
+        other.flush_tokens
+        expect(@store.allowed_tokens).not_to eq(tokens)
+      end
+
+      it "prunes expired ids from the persisted views file across multiple expiry cycles" do
+        cache = @store.instance_variable_get(:@user_view_cache)
+        past = Time.now - described_class::EXPIRES_IN_SECONDS - 1
+
+        5.times do |cycle|
+          # Expire all timer files from previous cycles while keeping the views file fresh.
+          Dir.glob(File.join(@path, "mp_timers_*")).each { |f| File.utime(past, past, f) }
+          @store.cleanup_cache
+
+          live_id = "cycle-#{cycle}"
+          store_page(live_id)
+          @store.set_unviewed("alice", live_id)
+
+          expect(cache["alice"]).to eq([live_id])
+          expect(@store.get_unviewed_ids("alice")).to eq([live_id])
+        end
+
+        # set_viewed also persists pruning of expired ids even when the target id is absent.
+        Dir.glob(File.join(@path, "mp_timers_*")).each { |f| File.utime(past, past, f) }
+        @store.cleanup_cache
+        store_page("still-live")
+        cache["alice"] = %w[cycle-4 still-live]
+
+        @store.set_viewed("alice", "not-present")
+        expect(cache["alice"]).to eq(["still-live"])
+      end
+
+      it "does not rewrite the views file when set_viewed is called for an absent id" do
+        store_page("XYZ")
+        @store.set_unviewed("a", "XYZ")
+        cache = @store.instance_variable_get(:@user_view_cache)
+
+        expect(cache).not_to receive(:[]=)
+        @store.set_viewed("a", "NOT_PRESENT")
+        @store.set_viewed("no-such-user", "XYZ")
+      end
+
+      it "bounds FileCache path memoization and skips caching oversized keys" do
+        cache = Rack::MiniProfiler::FileStore::FileCache.new(@path, "bounded")
+        limit = Rack::MiniProfiler::FileStore::FileCache::MAX_PATH_CACHE_SIZE
+
+        (limit + 25).times { |i| cache.exist?("key-#{i}") }
+        path_cache = cache.instance_variable_get(:@path_cache)
+        expect(path_cache.size).to eq(limit)
+
+        huge_key = "x" * (Rack::MiniProfiler::FileStore::FileCache::MAX_CACHED_KEY_BYTES + 1)
+        cache.exist?(huge_key)
+        expect(path_cache.key?(huge_key)).to be(false)
+      end
     end
   end
 end

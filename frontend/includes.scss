@@ -307,6 +307,16 @@ $zindex: 2147483640; // near 32bit max 2147483647
 
     .profiler-close { float: right; }
 
+    div.query {
+      margin: -2px;
+      padding: 2px;
+      content-visibility: auto;
+      contain-intrinsic-block-size: auto 60px;
+    }
+    @media print {
+      div.query { content-visibility: visible; }
+    }
+
     .profiler-copy-actions {
       display: flex;
       flex-wrap: wrap;

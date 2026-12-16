@@ -311,5 +311,215 @@ describe Rack::MiniProfiler::ClientSettings do
       settings.handle_cookie([200, headers, []])
       expect(headers).to eq({})
     end
+
+    it "extracts __profilin without allocating Rack::Request on typical multi-cookie headers" do
+      store = Rack::MiniProfiler::MemoryStore.new
+      cookies = (1..19).map { |i| "cookie_#{i}=val_#{i}_%20abc" }
+      cookies.insert(10, "__profilin=#{URI.encode_www_form_component("p=t,dp=t,bt=1,a=tok1|tok2")}")
+      header = cookies.join("; ")
+
+      expect(Rack::Request).not_to receive(:new)
+      settings =
+        described_class.new(
+          { "HTTP_COOKIE" => header },
+          store,
+          Process.clock_gettime(Process::CLOCK_MONOTONIC),
+        )
+
+      expect(settings.has_valid_cookie?).to be(true)
+      expect(settings.disable_profiling?).to be(true)
+      expect(settings.backtrace_full?).to be(true)
+      expect(settings.instance_variable_get(:@orig_auth_tokens)).to eq(%w[tok1 tok2])
+    end
+
+    it "reuses an already-populated rack.request.cookie_hash when cookie_string matches" do
+      store = Rack::MiniProfiler::MemoryStore.new
+      header = "__profilin=p%3Dt%2Cdp%3Dt"
+      env = {
+        "HTTP_COOKIE" => header,
+        "rack.request.cookie_string" => header,
+        "rack.request.cookie_hash" => {
+          "__profilin" => "p=t,bt=1",
+        },
+      }
+
+      expect(Rack::Request).not_to receive(:new)
+      settings = described_class.new(env, store, Process.clock_gettime(Process::CLOCK_MONOTONIC))
+      expect(settings.backtrace_full?).to be(true)
+      expect(settings.disable_profiling?).to be(false)
+    end
+
+    it "matches Rack::Request#cookies exactly across edge cases and fuzzed headers" do
+      store = Rack::MiniProfiler::MemoryStore.new
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+      edge_cases = [
+        "",
+        "__profilin",
+        "__profilin=",
+        "__profilin=p%3Dt%2Cbt%3D1",
+        " __profilin=p=t",
+        ";__profilin=p=t",
+        "; __profilin=p=t",
+        ";   __profilin=p=t",
+        ";\t__profilin=p=t",
+        ";\n__profilin=p=t",
+        "a=1; __profilin=p=t; b=2",
+        "a=1;__profilin=p=t ; b=2",
+        "a=1; __profilin=p=t+x%20y",
+        "a=1; __profilin=%ZZ%2",
+        "a=1; __profilin=%FF",
+        "a=1; __profilin=p=t=u",
+        "x__profilin=bad; __profilin=good",
+        "__profilin_x=bad; __profilin=good",
+        "__profilin =bad; __profilin=good",
+        "foo=__profilin=bad; __profilin=good",
+        "foo=bar __profilin=bad; __profilin=good",
+        "__profilin; __profilin=later",
+        "__profilin=first; __profilin=second",
+        "__profilin=; __profilin=second",
+        "a=1,__profilin=comma",
+        "a=1; b=2,3; __profilin=p%3Dt%2Ca%3Dtok1%7Ctok2",
+        "a=1; ; ; __profilin=ok",
+        ";;;__profilin=ok;;;",
+        '__profilin="quoted"',
+        "a=café; __profilin=p%3Dt",
+        "a=1; __profilin=café".b,
+        "a=1; __profilin=p%3Dt".b,
+        "a=1; __profilin=p%3Dt".encode(Encoding::US_ASCII),
+        "a=1; __profilin=p=t".b,
+        "a=1; __profilin=p=t".encode(Encoding::US_ASCII),
+        "__profilin=p%3Dt%2Cbt%3D1%2Cx%3D%FF".b,
+        "__profilin=p%3Dt%2Cbt%3D1%2Cx%3D%FF".encode(Encoding::US_ASCII),
+        "__profilin=p%3Dt%2Cdp%3Dt%2Cbt%3D1%2Ca%3Dtok1%7Ctok2%2Cx%3D%FF".b,
+        "__profilin=p%3Dt%2Cdp%3Dt%2Cbt%3D1%2Ca%3Dtok1%7Ctok2%2Cx%3D%FF".encode(Encoding::US_ASCII),
+        "a=1; __profilin=p%3Dt%2Cbt%3D1%2Ca%3Dtok1%7Ctok2%2C%FE".b,
+        "a=1; __profilin=p%3Dt%2Cbt%3D1%2Ca%3Dtok1%7Ctok2%2C%FE".encode(Encoding::US_ASCII),
+        "a=1; __profilin=p=t,dp=t,bt=1,a=tok1|tok2,\xFF".b,
+        "a=1; __profilin=p%3Dt%2Cbt%3D1%2C%ZZ".b,
+        "a=1; __profilin=p%3Dt%2Cbt%3D1%2C%ZZ".encode(Encoding::US_ASCII),
+      ]
+
+      rng = Random.new(12_345)
+      tokens = [
+        "__profilin",
+        "x__profilin",
+        "__profilin2",
+        "a",
+        "b",
+        "session",
+        "p=t",
+        "p%3Dt%2Ca%3D1%7C2",
+        "1+2",
+        "%ZZ",
+        "%FF",
+        "%20",
+        "",
+        " ",
+        "  ",
+        ";",
+        ",",
+        "=",
+        "\t",
+        '"q"',
+      ]
+      fuzzed = Array.new(500) { Array.new(rng.rand(1..12)) { tokens[rng.rand(tokens.size)] }.join }
+      fuzzed += fuzzed.first(100).map(&:b)
+      fuzzed += fuzzed.first(100).map { |s| s.encode(Encoding::US_ASCII) }
+
+      (edge_cases + fuzzed).each do |header|
+        expected = Rack::Request.new({ "HTTP_COOKIE" => header }).cookies["__profilin"]
+        settings = described_class.new({ "HTTP_COOKIE" => header }, store, now)
+        actual = settings.instance_variable_get(:@cookie)
+
+        expect(actual).to eq(expected),
+        "mismatch for #{header.inspect} (#{header.encoding}): expected #{expected.inspect}, got #{actual.inspect}"
+        if expected && actual
+          expect(actual.encoding).to eq(expected.encoding),
+          "encoding mismatch for #{header.inspect} (#{header.encoding}): expected #{expected.encoding}, got #{actual.encoding}"
+          expect(actual.valid_encoding?).to eq(expected.valid_encoding?),
+          "valid_encoding? mismatch for #{header.inspect} (#{header.encoding}): expected #{expected.valid_encoding?}, got #{actual.valid_encoding?}"
+        end
+      end
+    end
+
+    it "rejects preferences and auth tokens when percent-encoded invalid UTF-8 appears in binary or US-ASCII headers" do
+      store = Rack::MiniProfiler::MemoryStore.new
+      token = store.allowed_tokens.first
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      Rack::MiniProfiler.config.authorization_mode = :allow_authorized
+
+      raw_header = "__profilin=p%3Dt%2Cdp%3Dt%2Cbt%3D1%2Ca%3D#{token}%2Cx%3D%FF"
+      [raw_header.b, raw_header.encode(Encoding::US_ASCII), raw_header].each do |header|
+        rack_val = Rack::Request.new({ "HTTP_COOKIE" => header }).cookies["__profilin"]
+        expect(rack_val.encoding).to eq(Encoding::UTF_8)
+        expect(rack_val.valid_encoding?).to be(false)
+
+        settings = described_class.new({ "HTTP_COOKIE" => header }, store, now)
+        expect(settings.disable_profiling?).to be(false)
+        expect(settings.backtrace_full?).to be(false)
+        expect(settings.has_valid_cookie?).to be(false)
+      end
+    ensure
+      Rack::MiniProfiler.reset_config
+    end
+
+    it "matches Rack::Request#cookies when invalid UTF-8 bytes appear before or after __profilin" do
+      store = Rack::MiniProfiler::MemoryStore.new
+      token = store.allowed_tokens.first
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      Rack::MiniProfiler.config.authorization_mode = :allow_authorized
+
+      encoded_value = "p%3Dt%2Cdp%3Dt%2Cbt%3D1%2Ca%3D#{token}"
+      headers = [
+        "\xFF; __profilin=bt=1".dup.force_encoding(Encoding::UTF_8),
+        "__profilin=bt=1; other=\xFF".dup.force_encoding(Encoding::UTF_8),
+        "\xFF; __profilin=#{encoded_value}".dup.force_encoding(Encoding::UTF_8),
+        "__profilin=#{encoded_value}; other=\xFF".dup.force_encoding(Encoding::UTF_8),
+        "\xFF; __profilin=#{encoded_value}".b,
+        "__profilin=#{encoded_value}; other=\xFF".b,
+      ]
+
+      headers.each do |header|
+        rack_error = nil
+        rack_val =
+          begin
+            Rack::Request.new({ "HTTP_COOKIE" => header }).cookies["__profilin"]
+          rescue StandardError => e
+            rack_error = e
+            nil
+          end
+
+        if rack_error
+          expect { described_class.new({ "HTTP_COOKIE" => header }, store, now) }.to raise_error(
+            rack_error.class,
+          )
+        else
+          settings = described_class.new({ "HTTP_COOKIE" => header }, store, now)
+          actual = settings.instance_variable_get(:@cookie)
+          expect(actual).to eq(rack_val)
+          if rack_val && rack_val.valid_encoding?
+            expect(settings.backtrace_full?).to be(true)
+            expect(settings.disable_profiling?).to eq(rack_val.include?("dp=t"))
+            expect(settings.has_valid_cookie?).to eq(rack_val.include?("a=#{token}"))
+          else
+            expect(settings.backtrace_full?).to be(false)
+            expect(settings.disable_profiling?).to be(false)
+            expect(settings.has_valid_cookie?).to be(false)
+          end
+        end
+      end
+
+      # Verify invalid-encoding UTF-8 headers explicitly delegate to Rack::Request#cookies
+      invalid_header = "__profilin=bt=1; other=\xFF".dup.force_encoding(Encoding::UTF_8)
+      expect(Rack::Request).to receive(:new).once.and_call_original
+      begin
+        described_class.new({ "HTTP_COOKIE" => invalid_header }, store, now)
+      rescue ArgumentError
+        # Expected on Rack versions whose cookie header regexp rejects invalid UTF-8
+      end
+    ensure
+      Rack::MiniProfiler.reset_config
+    end
   end
 end

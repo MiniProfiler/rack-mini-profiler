@@ -1,7 +1,15 @@
 # frozen_string_literal: true
 
 module Rack::MiniProfilerRailsMethods
-  def render_notification_handler(name, finish, start, name_as_description: false)
+  def render_notification_handler(
+    name,
+    finish,
+    start,
+    name_as_description: false,
+    children_start_index: 0,
+    sql_start_index: 0,
+    custom_start_indices: nil
+  )
     return if !should_measure?
 
     description = name_as_description ? name : "Rendering: #{name}"
@@ -17,39 +25,59 @@ module Rack::MiniProfilerRailsMethods
 
     children_duration = 0
     children = current[:children]
-    node_children = node[:children]
-    moved_children =
-      children.reject! do |child|
-        next false if child.equal?(node) || !should_move?(child, node)
-
-        children_duration += child[:duration_milliseconds]
-        node_children << child
-        child[:parent_timing_id] = node_id
-        child.parent = node
-        child.adjust_depth
-        true
+    limit = children.length - 1
+    i = children_start_index < 0 ? 0 : children_start_index
+    if i < limit
+      node_children = node[:children]
+      write = i
+      while i < limit
+        child = children[i]
+        if should_move?(child, node)
+          children_duration += child[:duration_milliseconds]
+          node_children << child
+          child[:parent_timing_id] = node_id
+          child.parent = node
+          child.adjust_depth
+        else
+          children[write] = child if write != i
+          write += 1
+        end
+        i += 1
       end
-    if moved_children
-      current[:has_children] = !children.empty?
-      node[:has_children] = true
+
+      if write < limit
+        children[write] = node
+        new_len = write + 1
+        children.pop while children.length > new_len
+        current[:has_children] = !children.empty?
+        node[:has_children] = true
+      end
     end
     node[:duration_without_children_milliseconds] = duration_ms - children_duration
 
     sql_timings = current[:sql_timings]
-    unless sql_timings.empty?
+    sql_len = sql_timings.length
+    i = sql_start_index < 0 ? 0 : sql_start_index
+    if i < sql_len
       node_sql = node[:sql_timings]
       moved_sql_duration = 0
-      moved_sql =
-        sql_timings.reject! do |sql|
-          next false unless should_move?(sql, node)
-
+      write = i
+      while i < sql_len
+        sql = sql_timings[i]
+        if should_move?(sql, node)
           moved_sql_duration += sql[:duration_milliseconds]
           node_sql << sql
           sql[:parent_timing_id] = node_id
           sql.parent = node
-          true
+        else
+          sql_timings[write] = sql if write != i
+          write += 1
         end
-      if moved_sql
+        i += 1
+      end
+
+      if write < sql_len
+        sql_timings.pop while sql_timings.length > write
         current[:has_sql_timings] = !sql_timings.empty?
         current[:sql_timings_duration_milliseconds] -= moved_sql_duration
         node[:has_sql_timings] = true
@@ -65,24 +93,35 @@ module Rack::MiniProfilerRailsMethods
       empty_types = nil
 
       custom_timings.each do |type, timings|
+        len = timings.length
+        i = custom_start_indices ? (custom_start_indices[type] || 0) : 0
+        i = 0 if i < 0
+        next if i >= len
+
         moved_count = 0
         moved_duration = 0.0
         dest_timings = nil
+        write = i
 
-        moved_custom =
-          timings.reject! do |custom|
-            next false unless should_move?(custom, node)
-
+        while i < len
+          custom = timings[i]
+          if should_move?(custom, node)
             dest_timings ||= (node_custom_timings[type] ||= [])
             dest_timings << custom
             custom[:parent_timing_id] = node_id
             custom.parent = node
             moved_count += custom[:commands] || 1
             moved_duration += custom[:duration_milliseconds]
-            true
+          else
+            timings[write] = custom if write != i
+            write += 1
           end
+          i += 1
+        end
 
-        next unless moved_custom
+        next unless write < len
+
+        timings.pop while timings.length > write
 
         if timings.empty?
           (empty_types ||= []) << type

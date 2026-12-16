@@ -1060,3 +1060,208 @@ test('keeps requests, stylesheet and links local despite a foreign base and disa
   // Invalid server mount (scriptName: null) disables GET replay rather than replaying at root.
   assert.equal(find('.profiler-run'), null);
 });
+
+test('caps concurrent result XHRs, drains FIFO across errors, deduplicates queued ids, and allows retries', async t => {
+  const ids = Array.from({ length: 10 }, (_, i) => `r${i}`);
+  const { posts, api, window } = await popup(t, {
+    ids: ids.join(','), collapseResults: 'false', maxTraces: '20',
+  });
+  // Only 4 concurrent POST /results requests are started initially; the rest wait in the queue.
+  assert.deepEqual(posts.map(p => p.params.get('id')), ['r0', 'r1', 'r2', 'r3']);
+  assert.deepEqual([...api.fetchingIds], ids);
+
+  // Deduplicates already-queued IDs and appends new ones at the end.
+  api.fetchResultsExposed(['r5', 'r1', 'r10']);
+  assert.equal(posts.length, 4);
+  assert.deepEqual([...api.fetchingIds], [...ids, 'r10']);
+
+  // Succeed, fail with 404, fail with invalid JSON, and fail with 500 — queue always drains without stalling.
+  posts[0].finish(); // r0 ok -> starts r4
+  assert.deepEqual(posts.map(p => p.params.get('id')), ['r0', 'r1', 'r2', 'r3', 'r4']);
+  posts[1].finish(null, 404); // r1 404 -> starts r5
+  posts[2].status = 200;
+  posts[2].responseText = '<html>expired</html>';
+  posts[2].onloadend(); // r2 invalid JSON -> starts r6
+  posts[3].finish(null, 500); // r3 500 -> starts r7
+  assert.deepEqual(posts.map(p => p.params.get('id')), ['r0', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7']);
+
+  // Drain all remaining queued requests in FIFO order.
+  for (let i = 4; i < posts.length; i++) posts[i].finish();
+  assert.deepEqual(posts.map(p => p.params.get('id')), [...ids, 'r10']);
+  assert.deepEqual([...api.fetchingIds], []);
+  await tick();
+
+  // Displayed results preserve FIFO order (excluding failed r1, r2, r3).
+  assert.deepEqual(
+    [...window.document.querySelectorAll('.profiler-request .profiler-name')].map(el => el.textContent),
+    ['/r0', '/r4', '/r5', '/r6', '/r7', '/r8', '/r9', '/r10'],
+  );
+
+  // Failed IDs were not marked fetched and can be retried; already-fetched IDs are skipped.
+  api.fetchResultsExposed(['r0', 'r1', 'r2', 'r3']);
+  assert.deepEqual(posts.slice(11).map(p => p.params.get('id')), ['r1', 'r2', 'r3']);
+});
+
+test('pageTransition preserves queued downloads unless cancelPending is set, and Turbo keeps queued prefetches', async t => {
+  let response;
+  const { window, posts, api, find } = await popup(t, {
+    ids: 'a0,a1,a2,a3,a4,a5', collapseResults: 'false', turboPermanent: 'true',
+  }, w => {
+    w.fetch = async () => response;
+  });
+  const dispatch = (name, detail) => window.document.dispatchEvent(new window.CustomEvent(`turbo:${name}`, { detail }));
+  assert.deepEqual(posts.map(p => p.params.get('id')), ['a0', 'a1', 'a2', 'a3']);
+
+  // SPA transition without cancelPending preserves both in-flight and queued requests.
+  api.pageTransition();
+  assert.deepEqual([...api.fetchingIds], ['a0', 'a1', 'a2', 'a3', 'a4', 'a5']);
+
+  // Hover prefetch queues behind the 4 in-flight requests and old queued IDs.
+  const url = 'https://example.test/next';
+  response = { url, headers: new Headers({ 'X-MiniProfiler-Ids': 'pref' }) };
+  await window.fetch(url, { headers: { 'X-Sec-Purpose': 'prefetch' } });
+  assert.equal(posts.length, 4);
+  assert.ok(api.fetchingIds.includes('pref'));
+
+  // Visiting the prefetched URL cancels old in-flight + queued IDs without starting a4/a5, and starts pref immediately.
+  dispatch('before-visit', { url });
+  assert.deepEqual(posts.map(p => p.params.get('id')), ['a0', 'a1', 'a2', 'a3', 'pref']);
+  assert.deepEqual([...api.fetchingIds], ['pref']);
+  posts[4].finish();
+  await tick();
+  assert.equal(find('.profiler-request .profiler-name').textContent, '/pref');
+
+  // Explicit cancelPending drops queued overflow IDs without firing XHRs for them.
+  api.fetchResultsExposed(['b0', 'b1', 'b2', 'b3', 'b4', 'b5']);
+  assert.equal(posts.length, 9);
+  api.pageTransition({ cancelPending: true });
+  assert.equal(posts.length, 9);
+  assert.deepEqual([...api.fetchingIds], []);
+});
+
+test('captures client probes when IDs are accepted while preserving initial claim and keeping prefetch/discard probe-free', async t => {
+  let nextResponse;
+  let resolveOldRoute;
+  const { window, posts, api } = await popup(t, {
+    ids: 'init0,init1,init2,init3,init4', currentId: 'init0', turboPermanent: 'true',
+  }, w => {
+    Object.defineProperty(w.document, 'readyState', { value: 'interactive' });
+    w.performance.timing = { toJSON: () => ({ loadEventEnd: 123 }) };
+    w.mPt = { t: [{ n: 'boot', d: 10 }] };
+    w.fetch = url => {
+      if (url === '/old-route') return new Promise(resolve => { resolveOldRoute = resolve; });
+      return Promise.resolve(nextResponse);
+    };
+  });
+
+  // Early request before load queues without stealing initial navigation probes.
+  nextResponse = { url: 'https://example.test/early', headers: new Headers({ 'X-MiniProfiler-Ids': 'early' }) };
+  await window.fetch('/early');
+  assert.equal(posts.length, 0);
+  assert.equal(window.mPt.t.length, 1);
+
+  // Load gives initial navigation first claim on probes and performance timing.
+  window.dispatchEvent(new window.Event('load'));
+  await tick();
+  assert.deepEqual(posts.map(p => p.params.get('id')), ['init0', 'init1', 'init2', 'init3']);
+  assert.equal(posts[0].params.get('clientProbes[0][n]'), 'boot');
+  assert.equal(posts[0].params.get('clientPerformance[timing][loadEventEnd]'), '123');
+  assert.equal(window.mPt.t.length, 0);
+
+  // While init4 and early are queued behind 4 in-flight requests, record a new probe.
+  window.mPt.t.push({ n: 'later', d: 42 });
+
+  // Prefetch must remain probe-free and leave window.mPt untouched.
+  nextResponse = { url: 'https://example.test/pref', headers: new Headers({ 'X-MiniProfiler-Ids': 'pref' }) };
+  await window.fetch('https://example.test/pref', { headers: { 'X-Sec-Purpose': 'prefetch' } });
+  assert.equal(window.mPt.t.length, 1);
+
+  // Starting queued init4 must not steal the newer probe.
+  posts[0].finish();
+  assert.equal(posts[4].params.get('id'), 'init4');
+  assert.equal(posts[4].params.get('clientProbes[0][n]'), null);
+  assert.equal(window.mPt.t.length, 1);
+
+  // Newer app request captures the probe when accepted into the queue, flushing mPt immediately.
+  nextResponse = { url: 'https://example.test/app1', headers: new Headers({ 'X-MiniProfiler-Ids': 'app1' }) };
+  await window.fetch('/app1');
+  assert.equal(window.mPt.t.length, 0);
+
+  // Record a subsequent probe and ensure older queued IDs and prefetch do not steal it.
+  window.mPt.t.push({ n: 'afterApp1', d: 99 });
+  posts[1].finish(); // starts early
+  posts[2].finish(); // starts pref
+  posts[3].finish(); // starts app1
+  assert.deepEqual(posts.slice(5).map(p => p.params.get('id')), ['early', 'pref', 'app1']);
+  assert.equal(posts[5].params.get('clientProbes[0][n]'), null);
+  assert.equal(posts[6].params.get('clientProbes[0][n]'), null);
+  assert.equal(posts[7].params.get('clientProbes[0][n]'), 'later');
+  assert.equal(posts[7].params.get('clientProbes[0][d]'), '42');
+  assert.ok(posts[7].params.get('clientPerformance[timing][navigationStart]'));
+  assert.equal(window.mPt.t.length, 1);
+
+  // Late response from a previous route is discarded (probe-free) and preserves newer probes.
+  const oldFetch = window.fetch('/old-route');
+  api.pageTransition({ cancelPending: true });
+  resolveOldRoute(new Response('ok', { headers: { 'X-MiniProfiler-Ids': 'stale' } }));
+  await oldFetch;
+  assert.equal(posts.at(-1).params.get('id'), 'stale');
+  assert.equal(posts.at(-1).params.get('clientProbes[0][n]'), null);
+  assert.deepEqual(window.mPt.t, [{ n: 'afterApp1', d: 99 }]);
+});
+
+test('synchronous parameter or send throws free concurrency slots, stay retryable, and keep draining', async t => {
+  let probeCalls = 0;
+  let throwSendFor = new Set(['s1']);
+  const { posts, api } = await popup(t, {
+    ids: 'p0,p1,p2,p3,p4,p5', collapseResults: 'false', maxTraces: '20',
+  }, w => {
+    w.mPt = {
+      results() {
+        probeCalls++;
+        if (probeCalls === 1) throw new Error('results failed');
+        return [{ n: `probe${probeCalls}`, d: probeCalls }];
+      },
+      flush() {
+        if (probeCalls === 2) throw new Error('flush failed');
+      },
+    };
+    const origSend = w.XMLHttpRequest.prototype.send;
+    w.XMLHttpRequest.prototype.send = function (body) {
+      const id = new URLSearchParams(body).get('id');
+      if (throwSendFor.has(id)) {
+        throwSendFor.delete(id);
+        throw new Error(`send failed for ${id}`);
+      }
+      return origSend.call(this, body);
+    };
+  });
+
+  // p0 threw in mPt.results() and p1 threw in mPt.flush(); p2..p5 still fill all 4 slots.
+  assert.deepEqual(posts.map(p => p.params.get('id')), ['p2', 'p3', 'p4', 'p5']);
+  assert.deepEqual([...api.fetchingIds], ['p2', 'p3', 'p4', 'p5']);
+  for (const post of [...posts]) post.finish();
+  assert.deepEqual([...api.fetchingIds], []);
+
+  // Failed probe IDs remained retryable.
+  api.fetchResultsExposed(['p0', 'p1']);
+  assert.deepEqual(posts.slice(4).map(p => p.params.get('id')), ['p0', 'p1']);
+  posts[4].finish();
+  posts[5].finish();
+
+  // Synchronous throw inside XHR.send() must not leak a slot and must immediately drain s4, keeping s1 retryable.
+  api.fetchResultsExposed(['s0', 's1', 's2', 's3', 's4', 's5']);
+  assert.deepEqual(posts.slice(6).map(p => p.params.get('id')), ['s0', 's2', 's3', 's4']);
+  assert.deepEqual([...api.fetchingIds], ['s0', 's2', 's3', 's4', 's5']);
+  posts[6].finish(); // s0 finishes -> s5 starts
+  assert.equal(posts.at(-1).params.get('id'), 's5');
+  for (let i = 7; i < posts.length; i++) posts[i].finish();
+  assert.deepEqual([...api.fetchingIds], []);
+
+  // s1 remained retryable after its synchronous send failure.
+  api.fetchResultsExposed(['s1']);
+  assert.equal(posts.at(-1).params.get('id'), 's1');
+  posts.at(-1).finish();
+  assert.deepEqual([...api.fetchingIds], []);
+});
+

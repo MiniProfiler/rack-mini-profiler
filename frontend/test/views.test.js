@@ -382,3 +382,174 @@ test('snapshots reject non-local and javascript URLs in group and row links', as
   assert.equal(rows[1].cells[0].textContent, 'encoded-traversal');
   assert.equal(rows[2].cells[0].querySelector('a').getAttribute('href'), 'https://example.test/mini-profiler-resources/results?id=good');
 });
+
+function makeLargeSqlPage(count) {
+  const sql_timings = Array.from({ length: count }, (_, i) => ({
+    execute_type: 3,
+    start_milliseconds: i * 2 + 1,
+    duration_milliseconds: 0.5,
+    is_duplicate: i % 10 === 0,
+    formatted_command_string: `SELECT &quot;id&quot; FROM &quot;books&quot; WHERE id = ${i}`,
+    parameters: [['id', i]],
+  }));
+  return makePage({
+    has_sql_timings: true,
+    has_duplicate_sql_timings: true,
+    sql_count: count,
+    duration_milliseconds: count * 2 + 10,
+    root: {
+      id: 'root',
+      name: 'GET /books',
+      duration_milliseconds: count * 2 + 10,
+      has_sql_timings: true,
+      sql_timings,
+    },
+    n_plus_one: [{ queries: [120, 125, 195].map(index => ['root', index]) }],
+  });
+}
+
+function mockAnimationFrames(w) {
+  let nextId = 1;
+  const frames = new Map();
+  w.requestAnimationFrame = cb => {
+    const id = nextId++;
+    frames.set(id, cb);
+    return id;
+  };
+  w.cancelAnimationFrame = id => { frames.delete(id); };
+  return {
+    pending: () => frames.size,
+    async step() {
+      const current = [...frames.values()];
+      frames.clear();
+      for (const cb of current) cb(0);
+      await tick();
+    },
+  };
+}
+
+test('large SQL lists render progressively, keep order/gaps/copy, and highlight on intersection or flush on print', async t => {
+  let raf;
+  let observerCallback;
+  const observed = new Set();
+  const window = await loadProfiler(t, {
+    page: makeLargeSqlPage(200),
+    setup(w) {
+      raf = mockAnimationFrames(w);
+      w.IntersectionObserver = class {
+        constructor(cb) { observerCallback = cb; }
+        observe(el) { observed.add(el); }
+        unobserve(el) { observed.delete(el); }
+        disconnect() { observed.clear(); }
+      };
+    },
+  });
+  const { document } = window;
+  // First paint renders only the initial chunk and defers syntax-highlight spans.
+  assert.equal(document.querySelectorAll('.profiler-queries tr[data-query-key]').length, 60);
+  assert.equal(document.querySelectorAll('.profiler-queries .kwd').length, 0);
+  assert.equal(
+    document.querySelector('tr[data-query-key="root:0"] code').textContent,
+    'SELECT "id" FROM "books" WHERE id = 0; [id, 0]',
+  );
+  assert.ok(document.querySelector('tr[data-query-key="root:0"] .profiler-warning'));
+
+  // Post-paint effects attach IntersectionObserver and schedule the next chunk.
+  await raf.step();
+  const firstPre = document.querySelector('tr[data-query-key="root:0"] pre');
+  assert.ok(observed.has(firstPre));
+  observerCallback([{ target: firstPre, isIntersecting: true }]);
+  await tick();
+  assert.ok(document.querySelectorAll('tr[data-query-key="root:0"] .kwd').length > 0);
+  assert.equal(document.querySelectorAll('tr[data-query-key="root:1"] .kwd').length, 0);
+
+  // Next frame mounts the second chunk in order.
+  await raf.step();
+  assert.equal(document.querySelectorAll('.profiler-queries tr[data-query-key]').length, 160);
+
+  // beforeprint is installed in a layout effect and synchronously commits all remaining rows.
+  window.dispatchEvent(new window.Event('beforeprint'));
+  const allRows = [...document.querySelectorAll('.profiler-queries tr[data-query-key]')];
+  assert.equal(allRows.length, 200);
+  assert.equal(allRows[0].dataset.queryKey, 'root:0');
+  assert.equal(allRows[199].dataset.queryKey, 'root:199');
+  assert.equal(document.querySelectorAll('.profiler-gap-info').length, 201);
+});
+
+test('beforeprint synchronously flushes all SQL rows immediately after initial mount without awaiting effects', async t => {
+  const window = await loadProfiler(t, {
+    page: makeLargeSqlPage(200),
+    setup(w) { mockAnimationFrames(w); },
+  });
+  const { document } = window;
+  assert.equal(document.querySelectorAll('.profiler-queries tr[data-query-key]').length, 60);
+  window.dispatchEvent(new window.Event('beforeprint'));
+  assert.equal(document.querySelectorAll('.profiler-queries tr[data-query-key]').length, 200);
+});
+
+test('N+1 selection on a large SQL list jumps to the first matching chunk and highlights subsequent chunks without unmounting', async t => {
+  let raf;
+  const scrolls = [];
+  const window = await loadProfiler(t, {
+    page: makeLargeSqlPage(200),
+    setup(w) {
+      raf = mockAnimationFrames(w);
+      w.scrollBy = (x, y) => scrolls.push([x, y]);
+    },
+  });
+  const { document } = window;
+  assert.equal(document.querySelectorAll('.profiler-queries tr[data-query-key]').length, 60);
+
+  // Clicking the N+1 warning targeting indices 120, 125, 195 renders through chunk 2 (160 rows) immediately.
+  document.querySelector('.profiler-n-plus-one').click();
+  await tick();
+  assert.equal(document.querySelectorAll('.profiler-queries tr[data-query-key]').length, 160);
+  assert.equal(scrolls.length, 1);
+  assert.deepEqual(
+    [...document.querySelectorAll('.profiler-query-highlight')].map(r => r.dataset.queryKey),
+    ['root:120', 'root:125'],
+  );
+
+  // Progressive chunk appends highlight only newly mounted rows without rescanning or re-highlighting earlier rows.
+  const panel = document.querySelector('.profiler-queries');
+  const origQuerySelectorAll = panel.querySelectorAll.bind(panel);
+  let panelQueryCalls = 0;
+  panel.querySelectorAll = (...args) => {
+    panelQueryCalls++;
+    return origQuerySelectorAll(...args);
+  };
+  const row120 = document.querySelector('tr[data-query-key="root:120"]');
+  const origAdd = row120.classList.add.bind(row120.classList);
+  let row120AddCalls = 0;
+  row120.classList.add = (...args) => {
+    row120AddCalls++;
+    return origAdd(...args);
+  };
+
+  while (raf.pending() > 0) await raf.step();
+  assert.equal(panelQueryCalls, 0);
+  assert.equal(row120AddCalls, 0);
+  assert.equal(document.querySelectorAll('.profiler-queries tr[data-query-key]').length, 200);
+  assert.equal(scrolls.length, 1);
+  assert.deepEqual(
+    [...document.querySelectorAll('.profiler-query-highlight')].map(r => r.dataset.queryKey),
+    ['root:120', 'root:125', 'root:195'],
+  );
+
+  // Re-selecting rescans all mounted rows, scrolls again, and reapplies highlights to all matches.
+  document.querySelector('.profiler-n-plus-one').click();
+  await tick();
+  assert.equal(scrolls.length, 2);
+  assert.equal(row120AddCalls, 1);
+  assert.deepEqual(
+    [...document.querySelectorAll('.profiler-query-highlight')].map(r => r.dataset.queryKey),
+    ['root:120', 'root:125', 'root:195'],
+  );
+
+  // Clicking All SQL clears every highlight across all chunks and keeps all 200 rows mounted.
+  document.querySelector('.profiler-all-sql').click();
+  await tick();
+  assert.equal(document.querySelector('.profiler-query-highlight'), null);
+  assert.equal(document.querySelectorAll('.profiler-queries tr[data-query-key]').length, 200);
+});
+

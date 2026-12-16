@@ -38,17 +38,87 @@ function resultParams(id, currentId, startedAt) {
   return params.toString();
 }
 
+const maxConcurrent = 4;
+
 export function createRequests(options, fetchedIds, signal, onResult, onPrefetch) {
   const pending = new Map();
-  let generation = 0;
   // Observe immediately, but give the initial navigation first claim on the
   // performance data and probes once loadEventEnd is available.
-  let queued = new Map(options.ids.map(id => [id, {}]));
+  const queue = new Map(
+    options.ids.filter(id => id && !fetchedIds.includes(id)).map(id => [id, { receive: onResult }]),
+  );
+  let started = false;
+  let generation = 0;
+
+  function buildBody(id, startedAt, receive) {
+    return receive === onResult
+      ? resultParams(id, options.currentId, startedAt)
+      : new URLSearchParams({ id, popup: '1' }).toString();
+  }
+
+  function sendResult(id, { startedAt, receive, body }) {
+    let request;
+    try {
+      const payload = body !== undefined ? body : buildBody(id, startedAt, receive);
+      request = new XMLHttpRequest();
+      request.__miniProfilerSkipResultsFetch = true;
+      request.open('POST', `${options.path}results`, true);
+      request.setRequestHeader('Accept', 'application/json');
+      request.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+      request.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+      request.onloadend = () => {
+        pending.delete(id);
+        try {
+          if (request.status < 200 || request.status >= 400) return;
+          let page;
+          try {
+            page = JSON.parse(request.responseText);
+          } catch {
+            // An expired session can redirect the request to an HTML page.
+            return;
+          }
+          fetchedIds.push(id);
+          if (page && page !== 'hidden') receive?.(page, id);
+        } finally {
+          drain();
+        }
+      };
+      pending.set(id, request);
+      request.send(payload);
+    } catch {
+      if (request) request.onloadend = null;
+      pending.delete(id);
+    }
+  }
+
+  function drain() {
+    if (!started || signal.aborted) return;
+    while (pending.size < maxConcurrent && queue.size > 0 && !signal.aborted) {
+      const [id, entry] = queue.entries().next().value;
+      queue.delete(id);
+      if (fetchedIds.includes(id) || pending.has(id)) continue;
+      sendResult(id, entry);
+    }
+  }
 
   function start() {
-    const initial = queued;
-    queued = null;
-    for (const [id, { startedAt, receive }] of initial) fetchResults([id], startedAt, receive);
+    if (started || signal.aborted) return;
+    started = true;
+    // Capture params in queue order once loadEventEnd is available so initial
+    // navigation claims probes first and queued IDs cannot steal later ones.
+    for (const [id, entry] of [...queue]) {
+      if (fetchedIds.includes(id)) {
+        queue.delete(id);
+        continue;
+      }
+      if (entry.body !== undefined) continue;
+      try {
+        entry.body = buildBody(id, entry.startedAt, entry.receive);
+      } catch {
+        queue.delete(id);
+      }
+    }
+    drain();
   }
 
   // Only the first ID belongs to this request. A late response from an old
@@ -65,53 +135,46 @@ export function createRequests(options, fetchedIds, signal, onResult, onPrefetch
   observeRequests(observeResponse, signal, onPrefetch);
 
   function fetchResults(ids, startedAt, receive = onResult) {
+    if (signal.aborted) return;
     for (const id of ids) {
-      if (!id || fetchedIds.includes(id) || pending.has(id)) continue;
-      if (queued) {
-        if (!queued.has(id)) queued.set(id, { startedAt, receive });
-        continue;
-      }
-      const request = new XMLHttpRequest();
-      pending.set(id, request);
-      request.__miniProfilerSkipResultsFetch = true;
-      request.open('POST', `${options.path}results`, true);
-      request.setRequestHeader('Accept', 'application/json');
-      request.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-      request.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
-      request.onloadend = () => {
-        pending.delete(id);
-        if (request.status < 200 || request.status >= 400) return;
-        let page;
+      if (!id || fetchedIds.includes(id) || pending.has(id) || queue.has(id)) continue;
+      let body;
+      if (started) {
         try {
-          page = JSON.parse(request.responseText);
+          body = buildBody(id, startedAt, receive);
         } catch {
-          // An expired session can redirect the request to an HTML page.
-          return;
+          continue;
         }
-        fetchedIds.push(id);
-        if (page && page !== 'hidden') receive?.(page, id);
-      };
-      request.send(receive === onResult ? resultParams(id, options.currentId, startedAt)
-        : new URLSearchParams({ id, popup: '1' }).toString());
+      }
+      queue.set(id, { startedAt, receive, body });
     }
+    drain();
   }
 
   function transition(cancelPending, except = []) {
     generation++;
-    if (queued) {
-      for (const id of queued.keys()) {
-        if (!except.includes(id)) queued.delete(id);
+    if (!started || cancelPending) {
+      for (const id of queue.keys()) {
+        if (!except.includes(id)) queue.delete(id);
       }
     }
     // A host SPA may signal a transition after its new route's data has
     // arrived. Keep those result downloads unless explicitly resetting.
     if (!cancelPending) return;
-    for (const [id, request] of pending) {
+    // Clear queued work before aborting so synchronous loadend handlers do not
+    // start discarded IDs from the old route.
+    for (const [id, request] of [...pending]) {
       if (!except.includes(id)) request.abort();
     }
+    drain();
   }
 
-  return { start, fetchResults, transition, get fetchingIds() { return [...pending.keys()]; } };
+  return {
+    start,
+    fetchResults,
+    transition,
+    get fetchingIds() { return started ? [...pending.keys(), ...queue.keys()] : [...pending.keys()]; },
+  };
 }
 
 // Observe the host app's requests without consuming their bodies, replacing

@@ -1,4 +1,4 @@
-import { Fragment } from 'preact';
+import { Fragment, options } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { formatDuration } from './format.js';
 import { decodeCommand, formatParameters, getSqlTimings, renderExecuteType } from './sql.js';
@@ -55,6 +55,10 @@ export function CopyButton({ label, target, text, reveal }) {
   );
 }
 
+const INITIAL_ROWS = 60;
+const CHUNK_ROWS = 100;
+const HIGHLIGHT_LIMIT = 60;
+
 function highlightedSql(sql) {
   const parts = [];
   let start = 0;
@@ -66,21 +70,108 @@ function highlightedSql(sql) {
     else if (/^[-/]/.test(token)) kind = 'com';
     else if (/^\d/.test(token)) kind = 'lit';
     else continue;
-    parts.push(sql.slice(start, match.index), <span class={kind}>{token}</span>);
+    if (match.index > start) parts.push(sql.slice(start, match.index));
+    parts.push(<span class={kind}>{token}</span>);
     start = match.index + token.length;
   }
-  parts.push(sql.slice(start));
+  if (start < sql.length) parts.push(sql.slice(start));
   return parts;
 }
 
-function QueryRow({ query }) {
-  const { command, highlighted } = useMemo(() => {
-    const decoded = query.formatted_command_string && decodeCommand(query.formatted_command_string);
-    return { command: decoded, highlighted: decoded ? highlightedSql(decoded) : null };
-  }, [query.formatted_command_string]);
+function matchesSelection(query, selection) {
+  if (selection.queryKeys) return selection.queryKeys.has(query.query_key);
+  if (selection.timingIds) return selection.timingIds.has(String(query.parent_timing_id));
+  return false;
+}
+
+function matchesRow(row, selection) {
+  const key = row.dataset?.queryKey;
+  if (!key) return false;
+  if (selection.queryKeys) return selection.queryKeys.has(key);
+  if (selection.timingIds) return selection.timingIds.has(row.dataset.timingId);
+  return true;
+}
+
+// Preact batches hook updates onto a microtask by default; temporarily
+// capturing debounceRendering commits the update synchronously for beforeprint.
+function flushSync(callback) {
+  const prevDebounce = options.debounceRendering;
+  let flush;
+  options.debounceRendering = cb => { flush = cb; };
+  try {
+    callback();
+    flush?.();
+  } finally {
+    options.debounceRendering = prevDebounce;
+  }
+}
+
+function chunkCountForIndex(index) {
+  if (index < INITIAL_ROWS) return 1;
+  return 1 + Math.ceil((index + 1 - INITIAL_ROWS) / CHUNK_ROWS);
+}
+
+// Share one observer across large query lists so only visible rows build
+// syntax-highlight spans while offscreen rows stay lightweight plain text.
+function useHighlightObserver(container, full, active) {
+  const observerRef = useRef(null);
+  const callbacksRef = useRef(new Map());
+
+  useEffect(() => {
+    if (!active || typeof IntersectionObserver !== 'function') return;
+    const callbacks = callbacksRef.current;
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer.unobserve(entry.target);
+        const reveal = callbacks.get(entry.target);
+        if (reveal) {
+          callbacks.delete(entry.target);
+          reveal();
+        }
+      }
+    }, { root: full ? null : container.current, rootMargin: '200px 0px' });
+    observerRef.current = observer;
+    for (const el of callbacks.keys()) observer.observe(el);
+    return () => {
+      observer.disconnect();
+      observerRef.current = null;
+    };
+  }, [container, full, active]);
+
+  return useMemo(() => {
+    if (!active || typeof IntersectionObserver !== 'function') return null;
+    return (el, reveal) => {
+      const callbacks = callbacksRef.current;
+      callbacks.set(el, reveal);
+      observerRef.current?.observe(el);
+      return () => {
+        callbacks.delete(el);
+        observerRef.current?.unobserve(el);
+      };
+    };
+  }, [active]);
+}
+
+function QueryRow({ query, deferHighlight, observeHighlight }) {
+  const command = useMemo(
+    () => query.formatted_command_string && decodeCommand(query.formatted_command_string),
+    [query.formatted_command_string],
+  );
+  const [revealed, setRevealed] = useState(false);
+  const shouldHighlight = !deferHighlight || revealed;
+  const highlighted = useMemo(
+    () => (command && shouldHighlight ? highlightedSql(command) : command),
+    [command, shouldHighlight],
+  );
   const sql = useRef(null);
   const trace = useRef(null);
   const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (shouldHighlight || !command || !observeHighlight || !sql.current) return;
+    return observeHighlight(sql.current.closest('pre') || sql.current, () => setRevealed(true));
+  }, [shouldHighlight, command, observeHighlight]);
   const { stack_trace_snippet: backtrace, traceFold: fold } = query;
   const firstFetch = query.execute_type === 3
     ? `first result fetched: ${query.first_fetch_duration_milliseconds}ms`
@@ -146,37 +237,138 @@ function Gap({ gap }) {
   );
 }
 
+function QueryChunk({ queries, start, end, deferHighlight, observeHighlight }) {
+  const rows = [];
+  for (let i = start; i < end; i++) {
+    const query = queries[i];
+    rows.push(
+      <Fragment key={query.query_key}>
+        <Gap gap={query.prevGap} />
+        <QueryRow query={query} deferHighlight={deferHighlight} observeHighlight={observeHighlight} />
+        {query.nextGap && <Gap gap={query.nextGap} />}
+      </Fragment>
+    );
+  }
+  return rows;
+}
+
 export function Queries({ page, full, selection, onClose }) {
   const container = useRef(null);
+  const tbody = useRef(null);
+  const highlightState = useRef({ selection: null, queries: null, scrolled: false, scannedRows: 0, highlighted: [] });
   const queries = useMemo(() => getSqlTimings(page.root), [page.root]);
   const [showTrivial, setShowTrivial] = useState(false);
-  const rows = useMemo(() => queries.map(query => (
-    <Fragment key={query.query_key}>
-      <Gap gap={query.prevGap} />
-      <QueryRow query={query} />
-      {query.nextGap && <Gap gap={query.nextGap} />}
-    </Fragment>
-  )), [queries]);
+  const deferHighlight = queries.length > HIGHLIGHT_LIMIT;
+  const observeHighlight = useHighlightObserver(container, full, deferHighlight);
+
+  // Cache chunk VNodes so appending later chunks or toggling trivial gaps
+  // lets Preact skip diffing already-mounted rows.
+  const chunks = useMemo(() => {
+    const list = [];
+    for (let start = 0; start < queries.length; ) {
+      const end = Math.min(queries.length, start + (start === 0 ? INITIAL_ROWS : CHUNK_ROWS));
+      list.push(
+        <QueryChunk key={start} queries={queries} start={start} end={end}
+          deferHighlight={deferHighlight} observeHighlight={observeHighlight} />
+      );
+      start = end;
+    }
+    return list;
+  }, [queries, deferHighlight, observeHighlight]);
+
+  const [progress, setProgress] = useState(() => ({
+    queries,
+    chunks: window.matchMedia?.('print')?.matches ? chunks.length : 1,
+  }));
+  const visibleChunks = progress.queries === queries ? progress.chunks : 1;
+
+  const requiredChunks = useMemo(() => {
+    if (!selection || (!selection.queryKeys && !selection.timingIds)) return 1;
+    const first = queries.findIndex(query => matchesSelection(query, selection));
+    return first === -1 ? 1 : chunkCountForIndex(first);
+  }, [queries, selection]);
+
+  const highWater = useRef({ queries, chunks: 1 });
+  if (highWater.current.queries !== queries) highWater.current = { queries, chunks: 1 };
+  const renderedChunks = Math.min(
+    chunks.length,
+    Math.max(visibleChunks, requiredChunks, highWater.current.chunks),
+  );
+  highWater.current.chunks = renderedChunks;
+
+  useEffect(() => {
+    if (renderedChunks >= chunks.length) return;
+    const schedule = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame
+      : callback => setTimeout(callback, 0);
+    const cancel = typeof requestAnimationFrame === 'function'
+      ? cancelAnimationFrame
+      : clearTimeout;
+    const id = schedule(() => {
+      setProgress(previous => {
+        const current = previous.queries === queries ? previous.chunks : 1;
+        return { queries, chunks: Math.min(chunks.length, Math.max(current, renderedChunks) + 1) };
+      });
+    });
+    return () => cancel(id);
+  }, [queries, renderedChunks, chunks.length]);
 
   useLayoutEffect(() => {
-    if (!selection) return;
+    if (renderedChunks >= chunks.length) return;
+    const renderAll = () => flushSync(() => setProgress({ queries, chunks: chunks.length }));
+    window.addEventListener('beforeprint', renderAll);
+    return () => window.removeEventListener('beforeprint', renderAll);
+  }, [queries, renderedChunks, chunks.length]);
+
+  useLayoutEffect(() => {
     const panel = container.current;
-    const rows = Array.from(panel.querySelectorAll('tr[data-query-key]')).filter(row => {
-      if (selection.queryKeys) return selection.queryKeys.has(row.dataset.queryKey);
-      if (selection.timingIds) return selection.timingIds.has(row.dataset.timingId);
-      return true;
-    });
-    if (!rows.length) return;
+    const body = tbody.current;
+    if (!selection || !panel || !body) return;
+    const state = highlightState.current;
+    const isNewSelection = state.selection !== selection || state.queries !== queries;
+    const hasHighlight = Boolean(selection.timingIds || selection.queryKeys);
+    if (!isNewSelection && !hasHighlight && state.scrolled) return;
 
-    // Reading layout after cleanup also restarts the animation on repeated clicks.
-    const top = rows[0].getBoundingClientRect().top - 100;
-    if (full) window.scrollBy(0, top);
-    else panel.scrollTop += top - panel.getBoundingClientRect().top;
+    const rows = body.children;
+    const start = isNewSelection ? 0 : state.scannedRows;
+    const matched = [];
+    for (let i = start; i < rows.length; i++) {
+      const row = rows[i];
+      if (!matchesRow(row, selection)) continue;
+      matched.push(row);
+      if (!hasHighlight) break;
+    }
 
-    if (!selection.timingIds && !selection.queryKeys) return;
-    rows.forEach(row => row.classList.add('profiler-query-highlight'));
-    return () => rows.forEach(row => row.classList.remove('profiler-query-highlight'));
-  }, [selection, full, queries]);
+    state.selection = selection;
+    state.queries = queries;
+    state.scannedRows = rows.length;
+    if (isNewSelection) state.scrolled = false;
+    if (!matched.length) return;
+
+    if (!state.scrolled) {
+      state.scrolled = true;
+      // Reading layout after cleanup also restarts the animation on repeated clicks.
+      const top = matched[0].getBoundingClientRect().top - 100;
+      if (full) window.scrollBy(0, top);
+      else panel.scrollTop += top - panel.getBoundingClientRect().top;
+    }
+
+    if (hasHighlight) {
+      for (const row of matched) {
+        row.classList.add('profiler-query-highlight');
+        state.highlighted.push(row);
+      }
+    }
+  }, [selection, full, queries, renderedChunks]);
+
+  useLayoutEffect(() => {
+    return () => {
+      for (const row of highlightState.current.highlighted) {
+        row.classList.remove('profiler-query-highlight');
+      }
+      highlightState.current = { selection: null, queries: null, scrolled: false, scannedRows: 0, highlighted: [] };
+    };
+  }, [selection, queries]);
 
   return (
     <>
@@ -195,7 +387,7 @@ export function Queries({ page, full, selection, onClose }) {
               </th>
             </tr>
           </thead>
-          <tbody>{rows}</tbody>
+          <tbody ref={tbody}>{chunks.slice(0, renderedChunks)}</tbody>
         </table>
         <p class="profiler-trivial-gap-container">
           <button type="button" class="profiler-action profiler-toggle-trivial-gaps" aria-pressed={showTrivial}

@@ -4,11 +4,11 @@
 
 class Mysql2::Result
   alias_method :each_without_profiling, :each
-  def each(*args, &blk)
-    return each_without_profiling(*args, &blk) unless defined?(@miniprofiler_sql_id)
+  def each(...)
+    return each_without_profiling(...) unless defined?(@miniprofiler_sql_id)
 
     start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    result = each_without_profiling(*args, &blk)
+    result = each_without_profiling(...)
     elapsed_time = SqlPatches.elapsed_time(start)
 
     @miniprofiler_sql_id.report_reader_duration(elapsed_time)
@@ -18,10 +18,19 @@ end
 
 class Mysql2::Client
   alias_method :query_without_profiling, :query
-  def query(*args, &blk)
-    return query_without_profiling(*args, &blk) unless SqlPatches.should_measure?
+  def query(...)
+    return query_without_profiling(...) unless SqlPatches.should_measure?
 
-    result, record = SqlPatches.record_sql(args[0]) { query_without_profiling(*args, &blk) }
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    result = query_without_profiling(...)
+    elapsed_time = SqlPatches.elapsed_time(start)
+    mp_record_mysql2_sql(result, elapsed_time, ...)
+  end
+
+  private
+
+  def mp_record_mysql2_sql(result, elapsed_time, sql = nil, *, **, &)
+    record = ::Rack::MiniProfiler.record_sql(sql, elapsed_time)
     result.instance_variable_set("@miniprofiler_sql_id", record) if result
     result
   end

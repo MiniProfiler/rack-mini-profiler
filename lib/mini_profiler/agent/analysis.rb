@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "cgi/escape"
 require "mini_profiler/agent/sql_shape"
 
 module Rack
@@ -30,9 +31,16 @@ module Rack
               self.elapsed += event.elapsed
               self.max = event.elapsed if event.elapsed > max
               sites[event.frames.first] += 1 unless event.frames.empty?
-              sizes.each_with_index do |size, i|
-                min, max = arities[i] || [size, size]
-                arities[i] = [[min, size].min, [max, size].max]
+              i = 0
+              while i < sizes.size
+                size = sizes[i]
+                if (pair = arities[i])
+                  pair[0] = size if size < pair[0]
+                  pair[1] = size if size > pair[1]
+                else
+                  arities[i] = [size, size]
+                end
+                i += 1
               end
             end
 
@@ -50,11 +58,15 @@ module Rack
           @events = []
           @by_path = {}
           @frames_cache = {}
+          @decoded_cache = {}
           visit(root, [])
           @frames_cache = nil
+          @decoded_cache = nil
           @timers = @by_path.values.sort_by.with_index { |t, i| [-t.elapsed, i] }
           label_timers(summary)
-          @events = @events.sort_by.with_index { |e, i| [e.start || Float::INFINITY, i] }
+          unless sorted_events?(@events)
+            @events = @events.sort_by.with_index { |e, i| [e.start || Float::INFINITY, i] }
+          end
           @groups = group_events
         end
 
@@ -76,10 +88,36 @@ module Rack
           "&#x27;" => "'",
         }.freeze
         SQL_ESCAPE = Regexp.union(SQL_ENTITIES.keys)
+        # Entities CGI.unescapeHTML decodes that ERB::Util.html_escape never emits.
+        NON_ERB_ENTITY = /&(?:apos;|#(?!39;|x27;))/
+        CGI_UNESCAPE_STRICT =
+          CGI.unescapeHTML("&AMP;") == "&AMP;" && CGI.unescapeHTML("&aMp;") == "&aMp;" &&
+            CGI.unescapeHTML("&nbsp;") == "&nbsp;"
+
+        LIBRARY_FRAME = %r{(?:\A|/)(?:gems|vendor|mini_profiler|ruby/\d+\.\d+)/}
+        APP_FRAME = %r{(?:\A|/)((?:app|lib|config)/[^:]+:\d+)}
+        TOPLEVEL_FRAME = %r{\A([^/:]+\.rb:\d+)}
 
         def self.decode_sql(text)
           utf8 = Agent.utf8(text)
-          utf8.include?("&") ? utf8.gsub(SQL_ESCAPE, SQL_ENTITIES) : utf8
+          return utf8 unless utf8.include?("&")
+
+          if CGI_UNESCAPE_STRICT && !utf8.match?(NON_ERB_ENTITY)
+            CGI.unescapeHTML(utf8)
+          else
+            utf8.gsub(SQL_ESCAPE, SQL_ENTITIES)
+          end
+        end
+
+        def self.first_frame(trace)
+          Agent
+            .utf8(trace)
+            .each_line do |line|
+              next if line.match?(LIBRARY_FRAME)
+              frame = line[APP_FRAME, 1] || line[TOPLEVEL_FRAME, 1]
+              return frame if frame
+            end
+          nil
         end
 
         def self.frames(trace, limit: 3)
@@ -87,12 +125,10 @@ module Rack
           Agent
             .utf8(trace)
             .each_line do |line|
-              next if line.match?(%r{(?:\A|/)(?:gems|vendor|mini_profiler|ruby/\d+\.\d+)/})
+              next if line.match?(LIBRARY_FRAME)
               # Rails strips its root. Also accept application-relative filenames
               # from Rack apps with custom backtrace filters (e.g. sample.rb:42).
-              frame =
-                line[%r{(?:\A|/)((?:app|lib|config)/[^:]+:\d+)}, 1] ||
-                  line[%r{\A([^/:]+\.rb:\d+)}, 1]
+              frame = line[APP_FRAME, 1] || line[TOPLEVEL_FRAME, 1]
               frames << frame if frame && !frames.include?(frame)
               break if frames.size == limit
             end
@@ -113,15 +149,23 @@ module Rack
           timer.sql += node[:sql_timings_duration_milliseconds].to_f
 
           node[:sql_timings]&.each do |sql|
-            text = sql[:formatted_command_string]
-            text = Analysis.decode_sql(text) if text
-            trace = sql[:stack_trace_snippet]
+            attrs =
+              if Hash === sql
+                sql
+              elsif sql.respond_to?(:attributes)
+                sql.attributes
+              else
+                sql
+              end
+            raw_text = attrs[:formatted_command_string]
+            text = raw_text ? (@decoded_cache[raw_text] ||= Analysis.decode_sql(raw_text)) : nil
+            trace = attrs[:stack_trace_snippet]
             frames = trace ? (@frames_cache[trace] ||= Analysis.frames(trace)) : EMPTY_ARRAY
             @events << Event.new(
               timer,
-              sql[:start_milliseconds],
-              sql[:duration_milliseconds].to_f,
-              sql[:cached],
+              attrs[:start_milliseconds],
+              attrs[:duration_milliseconds].to_f,
+              attrs[:cached],
               text,
               frames,
             )
@@ -156,42 +200,67 @@ module Rack
             end
         end
 
+        def sorted_events?(events)
+          prev = -Float::INFINITY
+          events.each do |event|
+            cur = event.start || Float::INFINITY
+            return false unless cur >= prev
+            prev = cur
+          end
+          true
+        end
+
         def group_events
-          groups = {}
+          all_groups = []
+          sql_groups = {}
+          unparsed_groups = {}
+          unavailable_groups = {}
           shapes = Hash.new { |cache, text| cache[text] = SqlShape.parse(text) }
           events.each do |event|
             shape = shapes[event.text] if event.text
-            key =
-              if shape
-                [:sql, shape.key]
-              elsif event.text
-                [:unparsed, event.text]
-              else
-                [:unavailable, event.frames.first || event.timer.path]
-              end
-            group =
-              groups[key] ||= Group.new(
-                groups.size + 1,
-                shape,
-                [],
-                event.timer,
-                0,
-                0,
-                0.0,
-                0.0,
-                Hash.new(0),
-                event.text.nil?,
-              )
+            if shape
+              bucket = sql_groups
+              key = shape.key
+            elsif event.text
+              bucket = unparsed_groups
+              key = event.text
+            else
+              bucket = unavailable_groups
+              key = event.frames.first || event.timer.path
+            end
+            group = bucket[key]
+            unless group
+              group =
+                Group.new(
+                  all_groups.size + 1,
+                  shape,
+                  [],
+                  event.timer,
+                  0,
+                  0,
+                  0.0,
+                  0.0,
+                  Hash.new(0),
+                  event.text.nil?,
+                )
+              bucket[key] = group
+              all_groups << group
+            end
             group.add(event, shape ? shape.arities : EMPTY_ARRAY)
           end
-          groups.values.sort_by { |g| [-g.elapsed, g.id] }
+          all_groups.sort_by! { |g| [-g.elapsed, g.id] }
         end
       end
 
       def self.utf8(value)
         text = value.to_s
-        text = text.dup.force_encoding(Encoding::UTF_8) if text.encoding == Encoding::BINARY
-        return text.valid_encoding? ? text : text.scrub if text.encoding == Encoding::UTF_8
+        enc = text.encoding
+        if enc == Encoding::UTF_8
+          return text.valid_encoding? ? text : text.scrub
+        elsif enc == Encoding::BINARY
+          text = text.dup.force_encoding(Encoding::UTF_8)
+          return text.valid_encoding? ? text : text.scrub
+        end
         text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
       end
     end

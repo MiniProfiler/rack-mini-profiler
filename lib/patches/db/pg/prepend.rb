@@ -4,12 +4,12 @@ require_relative "async_tracking"
 
 class PG::Result
   module MiniProfiler
-    def values(*args, &blk)
+    def values(...)
       return super unless defined?(@miniprofiler_sql_id)
       mp_report_sql { super }
     end
 
-    def each(*args, &blk)
+    def each(...)
       return super unless defined?(@miniprofiler_sql_id)
       mp_report_sql { super }
     end
@@ -28,74 +28,66 @@ end
 
 class PG::Connection
   module MiniProfiler
-    def exec(*args, &blk)
+    def exec(...)
       return super unless SqlPatches.should_measure?
 
       start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       result = super
       elapsed_time = SqlPatches.elapsed_time(start)
-      record =
-        ::Rack::MiniProfiler.record_sql(
-          args[0],
-          elapsed_time,
-          ::Rack::MiniProfiler.binds_to_params(args[1]),
-        )
-      result.instance_variable_set("@miniprofiler_sql_id", record) if result
-
-      result
+      mp_record_sql(result, elapsed_time, ...)
     end
 
     if Gem::Version.new(PG::VERSION) >= Gem::Version.new("1.1.0")
-      def exec_params(*args, &blk)
+      def exec_params(...)
         return super unless SqlPatches.should_measure?
 
         start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         result = super
         elapsed_time = SqlPatches.elapsed_time(start)
-        record =
-          ::Rack::MiniProfiler.record_sql(
-            args[0],
-            elapsed_time,
-            ::Rack::MiniProfiler.binds_to_params(args[1]),
-          )
-        result.instance_variable_set("@miniprofiler_sql_id", record) if result
-
-        result
+        mp_record_sql(result, elapsed_time, ...)
       end
     end
 
-    def exec_prepared(*args, &blk)
+    def exec_prepared(...)
       return super unless SqlPatches.should_measure?
 
       start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       result = super
       elapsed_time = SqlPatches.elapsed_time(start)
-      mapped = SqlPatches::PgAsyncTracking.mapped_sql(self, args[0])
+      mp_record_prepared_sql(result, elapsed_time, ...)
+    end
+
+    def async_exec(...)
+      return super unless SqlPatches.should_measure?
+
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      result = super
+      elapsed_time = SqlPatches.elapsed_time(start)
+      mp_record_sql(result, elapsed_time, ...)
+    end
+
+    private
+
+    def mp_record_sql(result, elapsed_time, sql = nil, binds = nil, *, **, &)
+      record =
+        ::Rack::MiniProfiler.record_sql(
+          sql,
+          elapsed_time,
+          ::Rack::MiniProfiler.binds_to_params(binds),
+        )
+      result.instance_variable_set("@miniprofiler_sql_id", record) if result
+      result
+    end
+
+    def mp_record_prepared_sql(result, elapsed_time, name = nil, binds = nil, *, **, &)
+      mapped = SqlPatches::PgAsyncTracking.mapped_sql(self, name)
       record =
         ::Rack::MiniProfiler.record_sql(
           mapped,
           elapsed_time,
-          ::Rack::MiniProfiler.binds_to_params(args[1]),
+          ::Rack::MiniProfiler.binds_to_params(binds),
         )
       result.instance_variable_set("@miniprofiler_sql_id", record) if result
-
-      result
-    end
-
-    def async_exec(*args, &blk)
-      return super unless SqlPatches.should_measure?
-
-      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result = super
-      elapsed_time = SqlPatches.elapsed_time(start)
-      record =
-        ::Rack::MiniProfiler.record_sql(
-          args[0],
-          elapsed_time,
-          ::Rack::MiniProfiler.binds_to_params(args[1]),
-        )
-      result.instance_variable_set("@miniprofiler_sql_id", record) if result
-
       result
     end
   end
