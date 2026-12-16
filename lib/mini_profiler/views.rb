@@ -171,10 +171,12 @@ module Rack
       def flamegraph(graph, path, env)
         base_path = public_base_path(env)
         unless base_path
-          return 400, { Rack::CONTENT_TYPE => "text/plain; charset=utf-8" }, ["Invalid mount path"]
+          headers =
+            Actions::PROFILER_HEADERS.merge(Rack::CONTENT_TYPE => "text/plain; charset=utf-8")
+          return 400, headers, ["Invalid mount path"]
         end
 
-        headers = { "content-type" => "text/html" }
+        headers = Actions::PROFILER_HEADERS.merge(Rack::CONTENT_TYPE => "text/html")
         iframe_src = "#{base_path}speedscope/index.html"
         csp_nonce = get_csp_nonce(env, headers)
         title = "Flamegraph for #{CGI.escape(path.to_s)}"
@@ -249,7 +251,7 @@ module Rack
           help_commands.map do |command, description|
             "#{make_link(command, env)} #{"(*) " if active[command]}: #{description}"
           end
-        headers = { "content-type" => "text/html" }
+        headers = Actions::PROFILER_HEADERS.merge(Rack::CONTENT_TYPE => "text/html")
         html = <<~HTML
           <!DOCTYPE html>
           <html>

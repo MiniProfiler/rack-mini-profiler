@@ -296,12 +296,31 @@ describe Rack::MiniProfiler do
           {
             Rack::CONTENT_TYPE => "text/plain; charset=utf-8",
             Rack::CACHE_CONTROL => "no-store",
+            "x-content-type-options" => "nosniff",
+            "referrer-policy" => "no-referrer",
+            "x-frame-options" => "SAMEORIGIN",
             "x-miniprofiler-report" => "1",
             Rack::SET_COOKIE => %r{^__profilin=p%3Dt; path=/; httponly; samesite=lax$}i,
           },
           ["Please install the stackprof gem and require it: add gem 'stackprof' to your Gemfile"],
         ],
       )
+    end
+
+    it "leaves a discarded app response untouched when a flamegraph referer has no StackProf" do
+      hide_const("StackProf")
+      app_response = [200, {}, ["app response"]]
+      expect(app).to receive(:call).once do
+        described_class.discard_results
+        app_response
+      end
+      env = Rack::MockRequest.env_for("/", "HTTP_REFERER" => "/other?pp=async-flamegraph")
+      env["QUERY_STRING"] = "unrelated=%XX"
+
+      status, headers, body = profiler.call(env)
+      expect(status).to eq(200)
+      expect(headers["x-miniprofiler-report"]).to be_nil
+      expect(body).to equal(app_response[2])
     end
 
     it "returns error response when memory_profiler isn't installed" do
@@ -317,6 +336,9 @@ describe Rack::MiniProfiler do
           {
             Rack::CONTENT_TYPE => "text/plain; charset=utf-8",
             Rack::CACHE_CONTROL => "no-store",
+            "x-content-type-options" => "nosniff",
+            "referrer-policy" => "no-referrer",
+            "x-frame-options" => "SAMEORIGIN",
             "x-miniprofiler-report" => "1",
             Rack::SET_COOKIE => %r{^__profilin=p%3Dt; path=/; httponly; samesite=lax$}i,
           },
@@ -330,12 +352,97 @@ describe Rack::MiniProfiler do
         original_enable_advanced_debugging_tools
     end
 
-    it "passes flamegraph_mode parameter to StackProf.run" do
+    it "returns a 503 without calling the app when the GC capture lock is held" do
+      allow(described_class.config).to receive(:enable_advanced_debugging_tools).and_return(true)
+      expect(app).not_to receive(:call)
+
+      described_class::MemoryReport::LOCK.synchronize do
+        status, headers, body = profiler.call(Rack::MockRequest.env_for("/?pp=profile-gc"))
+        expect(status).to eq(503)
+        expect(headers[Rack::CACHE_CONTROL]).to eq("no-store")
+        expect(body.join).to include("profiling is already in progress")
+      end
+    end
+
+    it "returns a 422 without exposing a partial sync memory report or replaying the app" do
+      allow(described_class.config).to receive(:enable_advanced_debugging_tools).and_return(true)
+      stub_const("#{described_class}::MemoryReport::SYNC_MAX_BYTES", 20)
+      stub_const(
+        "MemoryProfiler",
+        Module.new do
+          def self.report(_options)
+            yield
+            self
+          end
+
+          def self.pretty_print(io)
+            io.puts "private memory data"
+            io.puts "too much"
+          end
+        end,
+      )
+      body = double("application body")
+      expect(app).to receive(:call).once.and_return([200, {}, body])
+      expect(body).to receive(:close).once
+
+      status, headers, result = profiler.call(Rack::MockRequest.env_for("/?pp=profile-memory"))
+      expect(status).to eq(422)
+      expect(headers["x-miniprofiler-report"]).to eq("1")
+      expect(result).to eq(
+        [
+          "Memory report exceeds the output size limit. Lower memory_profiler_top or use " \
+            "memory_profiler_allow_files or memory_profiler_ignore_files to narrow the report.",
+        ],
+      )
+    end
+
+    it "passes valid flamegraph options to StackProf.run" do
       stackprof = double
       stub_const("StackProf", stackprof)
       expect(stackprof).to receive(:respond_to?).with(:run).and_return(true)
-      expect(stackprof).to receive(:run).with(hash_including(mode: :cpu)).and_return({})
-      profiler.call({ "PATH_INFO" => "/", "QUERY_STRING" => "pp=flamegraph&flamegraph_mode=cpu" })
+      expect(stackprof).to receive(:run).with(
+        hash_including(mode: :cpu, ignore_gc: true),
+      ).and_return({})
+      profiler.call(
+        Rack::MockRequest.env_for("/?pp=flamegraph&flamegraph_mode=cpu&flamegraph_ignore_gc=true"),
+      )
+    end
+
+    it "returns a 400 for malformed flamegraph shapes and Rack query parsing errors" do
+      stackprof = double("stackprof")
+      stub_const("StackProf", stackprof)
+      expect(stackprof).not_to receive(:run)
+      expect(app).not_to receive(:call)
+
+      [
+        "pp=flamegraph&flamegraph_sample_rate[]=1",
+        "pp=flamegraph&flamegraph_mode[key]=cpu",
+        "pp=async-flamegraph&flamegraph_ignore_gc[]=true",
+        "pp=flamegraph&flamegraph_mode=%FF",
+        "pp=flamegraph&flamegraph_mode=%XX",
+        "pp=flamegraph&flamegraph_mode[key]=cpu&flamegraph_mode[]=wall",
+        "pp=flamegraph&flamegraph_mode#{"[key]" * 512}=cpu",
+      ].each do |query|
+        env = Rack::MockRequest.env_for("/").merge("QUERY_STRING" => query)
+        status, headers, body = profiler.call(env)
+        expect(status).to eq(400)
+        expect(headers["x-content-type-options"]).to eq("nosniff")
+        expect(body).to eq(["Invalid flamegraph options."])
+      end
+    end
+
+    it "propagates Rack query errors raised by the app during a flamegraph" do
+      stackprof = Module.new { def self.run(**_options) = yield }
+      stub_const("StackProf", stackprof)
+      expect(app).to receive(:call).once.and_raise(
+        Rack::QueryParser::ParameterTypeError,
+        "app error",
+      )
+
+      expect { profiler.call(Rack::MockRequest.env_for("/?pp=flamegraph")) }.to raise_error(
+        Rack::QueryParser::ParameterTypeError,
+        "app error",
+      )
     end
   end
 end

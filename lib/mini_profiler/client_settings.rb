@@ -68,6 +68,7 @@ module Rack
       end
 
       def write!(headers, preserve_auth: false)
+        backtrace_level = @backtrace_level
         tokens_changed = false
         if preserve_auth && @allowed_tokens && @orig_auth_tokens
           # A profiler page validated the cookie but did not run application
@@ -76,13 +77,18 @@ module Rack
         elsif MiniProfiler.request_authorized? && MiniProfiler.config.authorization_required?
           tokens = @allowed_tokens ||= @store.allowed_tokens
           tokens_changed = !@orig_auth_tokens || ((tokens - @orig_auth_tokens).length > 0)
+          # Keep opt-outs, but don't carry a verbose override into a new authorization.
+          if !@backtrace_level_set && verbose_backtrace_override?(backtrace_level) &&
+               tokens&.any? && !(@orig_auth_tokens && tokens.intersect?(@orig_auth_tokens))
+            backtrace_level = BACKTRACE_DEFAULT
+          end
         end
 
         if @orig_disable_profiling != @disable_profiling ||
-             @orig_backtrace_level != @backtrace_level || @cookie.nil? || tokens_changed
+             @orig_backtrace_level != backtrace_level || @cookie.nil? || tokens_changed
           settings = { "p" => "t" }
           settings["dp"] = "t" if @disable_profiling
-          settings["bt"] = @backtrace_level if @backtrace_level
+          settings["bt"] = backtrace_level if backtrace_level
           settings["a"] = tokens.join("|") if tokens && !tokens.empty?
           settings_string = settings.map { |k, v| "#{k}=#{v}" }.join(",")
           cookie = { value: settings_string, path: MiniProfiler.config.cookie_path, httponly: true }
@@ -128,6 +134,7 @@ module Rack
 
       # Only overrides of the configured default are stored (and sent in the cookie)
       def backtrace_level=(level)
+        @backtrace_level_set = true
         level = BACKTRACE_DEFAULT if level == default_backtrace_level
         @backtrace_level = level
       end
@@ -152,6 +159,13 @@ module Rack
 
       def backtrace_none?
         effective_backtrace_level == BACKTRACE_NONE
+      end
+
+      private
+
+      def verbose_backtrace_override?(level)
+        level && level != BACKTRACE_NONE &&
+          (level == BACKTRACE_FULL || default_backtrace_level == BACKTRACE_NONE)
       end
     end
   end

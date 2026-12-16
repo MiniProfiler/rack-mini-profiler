@@ -44,8 +44,21 @@ module Rack
           format("%.1f", value).delete_suffix(".0")
         end
 
-        def clean(value)
-          Agent.utf8(value).gsub(/[[:cntrl:]\u2028\u2029]/, " ")
+        def markdown_text(value, path: false)
+          text = Agent.utf8(value)
+          text = text.split(/[?#]/, 2).first.to_s if path
+          text = text.gsub(/[[:cntrl:]\u2028\u2029]/, " ").strip
+
+          # Entities keep delimiters literal in the renderer, even if a byte
+          # budget clips a field. Leave ordinary filenames and SQL punctuation alone.
+          text = text.gsub(/[\\&\[\]`|~]|<(?=\S)|(?<= )#/) { |c| "&##{c.ord};" }
+          text = text.sub(/\A[+*=>#-]|\A[0-9]{1,9}\K[.)]/) { |c| "&##{c.ord};" }
+          # GFM can autolink email after decoding entities, so break the address
+          # with a zero-width space. URL triggers are checked before decoding.
+          text
+            .gsub(%r{:(?=//)}, "&#58;")
+            .gsub(/(?<=(?i:www))\./, "&#46;")
+            .gsub(/(?<=[\w.+-])@(?=[\w-]++\.)/, "&#64;&#8203;")
         end
 
         def clip(string, bytes, tail: false)
@@ -65,13 +78,13 @@ module Rack
         end
 
         def custom_row(type, stats)
-          "#{clean(type)} #{stats[:count]}x #{ms(stats[:duration])}ms#{trips(stats[:round_trips])}"
+          "#{markdown_text(type)} #{stats[:count]}x #{ms(stats[:duration])}ms#{trips(stats[:round_trips])}"
         end
 
         def headline
-          method = clip(clean(@page[:request_method] || "?"), 16)
-          path = clean(@page[:request_path]).split(/[?#]/, 2).first
-          path = "?" if path.nil? || path.empty?
+          method = clip(markdown_text(@page[:request_method] || "?"), 16)
+          path = markdown_text(@page[:request_path], path: true)
+          path = "?" if path.empty?
           sql = @page[:sql_count].to_i
           totals =
             "#{@page[:response_status] || "?"} #{ms(@page[:root][:duration_milliseconds])}ms | SQL #{sql}x"
@@ -100,7 +113,7 @@ module Rack
         end
 
         def timer_row(timer, limit = nil)
-          label = clean(timer.label)
+          label = markdown_text(timer.label)
           suffix = timer.count > 1 ? " #{timer.count}x" : +""
           suffix << " #{ms(timer.elapsed)}/#{ms(timer.total)}"
           suffix << " (#{ms(timer.sql)} SQL)" if timer.sql > 0
@@ -111,13 +124,17 @@ module Rack
 
         def locations(group, limit)
           sites = group.sites.sort_by.with_index { |(_, count), i| [-count, i] }
-          return "  #{clip(clean(group.timer.label), limit - 3, tail: true)}\n" if sites.empty?
+          if sites.empty?
+            return "  #{clip(markdown_text(group.timer.label), limit - 3, tail: true)}\n"
+          end
           output = +""
           sites.each_with_index do |(site, count), i|
+            break if i > 0 && @summary
             prefix = !@summary && sites.size > 1 ? "#{count}x " : ""
             room = limit - output.bytesize - prefix.bytesize - 32
-            break if i > 0 && (@summary || site.bytesize > room)
-            output << "  #{prefix}#{clip(clean(site), room, tail: true)}\n"
+            text = markdown_text(site)
+            break if i > 0 && text.bytesize > room
+            output << "  #{prefix}#{clip(text, room, tail: true)}\n"
           end
           left = sites.size - output.count("\n")
           output = "#{output.chomp} (+#{left} #{left == 1 ? "site" : "sites"})\n" if left > 0
@@ -130,8 +147,10 @@ module Rack
           prefix << " (#{group.cached} cached)" if group.cached > 0
           sites = index ? "" : locations(group, limit / 2)
           room = limit - prefix.bytesize - sites.bytesize - 2
-          label = clean(group.label(compact: @summary || index))
-          label = clean(group.label(compact: true)) if label.bytesize > room && !@summary && !index
+          label = markdown_text(group.label(compact: @summary || index))
+          if label.bytesize > room && !@summary && !index
+            label = markdown_text(group.label(compact: true))
+          end
           "#{prefix} #{clip(label, room)}\n#{sites}"
         end
 
@@ -222,13 +241,16 @@ module Rack
             offset =
               event.start ? format("%+.1fms", event.start.round(1) + 0.0).sub(".0ms", "ms") : "?"
             yield(
-              "### SQL #{i + 1} q#{event.group.id} | #{offset} #{ms(event.elapsed)}ms#{" cached" if event.cached} | #{clean(event.timer.label)}\n"
+              "### SQL #{i + 1} q#{event.group.id} | #{offset} #{ms(event.elapsed)}ms#{" cached" if event.cached} | #{markdown_text(event.timer.label)}\n"
             )
-            event.frames.each { |frame| yield "At: #{clean(frame)}\n" }
+            event.frames.each { |frame| yield "At: #{markdown_text(frame)}\n" }
             yield "\n"
             sql = event.text || "SQL unavailable (redacted or not captured)"
-            sql.each_line(chomp: true) do |line|
-              safe = line.gsub(/[\x00-\x08\x0b-\x1f\u007f-\u009f]/) { |c| format('\\x%02x', c.ord) }
+            sql.each_line("\n", chomp: true) do |line|
+              safe =
+                line.gsub(/[\x00-\x08\x0b-\x1f\u007f-\u009f\u2028\u2029]/) do |c|
+                  format(c.ord < 0x100 ? '\\x%02x' : '\\u%04x', c.ord)
+                end
               yield "    #{safe}\n"
             end
             yield "\n"

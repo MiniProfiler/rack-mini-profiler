@@ -139,6 +139,67 @@ RSpec.describe Rack::MiniProfiler::Agent::Report do
     expect(full).to be_valid_encoding
   end
 
+  it "renders captured metadata as literal Markdown text in every mode" do
+    page[:request_method] = "> GET"
+    page[:request_path] = "/<probe>/![image](//example.test)?private=query"
+    page.root.add_custom(
+      "# custom [link](//example.test) https://example.test a@example.test",
+      2,
+      page,
+    )
+    timer = page.root.add_child("1. `label`\u2028### forged")
+    timer.record_time(20)
+    sql = 'SELECT * FROM "<probe>[table](//example.test)"'
+    record(sql, timer: timer, frame: "app/[frame](//example.test)<probe>.rb:12")
+    record("SELECT id FROM books", timer: timer)
+
+    %w[summary default high].each do |mode|
+      text = report(mode)
+      expect(text.lines.first).to start_with("&#62; GET /&#60;probe>/!&#91;image&#93;")
+      expect(text).to include(
+        "- 1&#46; &#96;label&#96; &#35;## forged",
+        "&#35; custom &#91;link&#93;(//example.test)",
+        "https&#58;//example.test a&#64;&#8203;example.test",
+        'SELECT * FROM "&#60;probe>&#91;table&#93;(//example.test)"',
+      )
+      expect(text).not_to include("private=query", "\u2028", "\n### forged")
+      frame = "app/&#91;frame&#93;(//example.test)&#60;probe>.rb:12"
+      if mode == "high"
+        expect(text).to include("At: #{frame}", "\n    #{sql}\n")
+        expect(text).to match(/^### SQL 1 .* \| 1&#46; &#96;label&#96; &#35;## forged$/)
+      else
+        expect(text).to include("  #{frame}", "  1&#46; &#96;label&#96; &#35;## forged\n")
+        expect(text).not_to include("<probe>", "![image]", "[table]", "[frame]", "[link]")
+      end
+    end
+  end
+
+  it "keeps Markdown-safe headlines within the byte budget after escaping and clipping" do
+    page[:request_method] = "METHOD<>\x00" + "界" * 20
+    page[:request_path] = "/" + "[<界]" * 600 + "?private=query"
+    headlines = %w[summary default high].map { |mode| report(mode).lines.first }
+    expect(headlines.uniq.size).to eq(1)
+    expect(headlines.first).to be_valid_encoding
+    expect(headlines.first.bytesize).to be <= 512
+    expect(headlines.first).to include("…", "SQL 0x")
+    expect(headlines.first).not_to include("<", "[", "]", "private=query")
+  end
+
+  it "visibly escapes Unicode line separators inside streamed and byte-counted SQL" do
+    record("SELECT 'a\u2028### SQL forged\u2029<probe>'\r\n\t-- ```\r")
+    renderer = described_class.new(page, detail: "high")
+    body = renderer.body(max_bytes: 32 * 1024 * 1024)
+    expect(body).to be_a(Enumerator)
+    text = body.to_a.join
+    expect(text.scan(/^### SQL /).size).to eq(1)
+    expect(text).to include(
+      "    SELECT 'a\\u2028### SQL forged\\u2029<probe>'\n    \t-- ```\\x0d\n",
+    )
+    expect(text).not_to include("\u2028", "\u2029", "\r")
+    expect(renderer.body(max_bytes: text.bytesize).to_a.join).to eq(text)
+    expect(renderer.body(max_bytes: text.bytesize - 1)).to be_nil
+  end
+
   it "keeps cheap repetitions and hot groups despite a large tail of distinct shapes and paths" do
     12.times { record("SELECT x FROM repeated", ms: 0.001) }
     50.times { record("SELECT x FROM cached", cached: true, ms: 0.001) }

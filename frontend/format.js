@@ -21,8 +21,9 @@ export function timestampToRelative(timestamp) {
 }
 
 export function moreUrl(requestName) {
-  // Request names are paths, not absolute or protocol-relative URLs.
-  const path = requestName.startsWith('/') && !/^\/[\\/]/.test(requestName) ? requestName : '/';
+  // Browsers strip some control characters and can treat backslashes as slashes.
+  const path = typeof requestName === 'string' && requestName.startsWith('/') && !requestName.startsWith('//') &&
+    !/[\x00-\x1f\x7f-\x9f\\]/.test(requestName) ? requestName : '/';
   return `${path}${path.includes('?') ? '&' : '?'}pp=help`;
 }
 

@@ -33,6 +33,8 @@ describe Rack::MiniProfiler do
     expect(response.status).to eq(status)
     expect(response[Rack::CACHE_CONTROL]).to eq("no-store")
     expect(response["x-content-type-options"]).to eq("nosniff")
+    expect(response["referrer-policy"]).to eq("no-referrer")
+    expect(response["x-frame-options"]).to eq("SAMEORIGIN")
     expect(response["x-miniprofiler-ids"]).to be_nil
     expect(response["x-miniprofiler-report"]).to eq(status == 200 ? "1" : "error")
     type = status == 200 ? "markdown" : "plain"
@@ -278,7 +280,7 @@ describe Rack::MiniProfiler do
       response =
         request(url, "HTTP_ACCEPT" => "TeXt/MarkDown", "HTTP_X_RACK_MINI_PROFILER_DETAIL" => "high")
       expect_report(response)
-      expect(response["vary"]).to eq("Accept")
+      expect(response["vary"]).to eq("Accept, X-Requested-With")
       expect(response.body).not_to include("SQL coverage:")
       expect_report(request("#{url}&fo%72mat=md", "HTTP_ACCEPT" => "application/json"))
       [
@@ -299,10 +301,10 @@ describe Rack::MiniProfiler do
       ["*/*", "text/markdown; q=1", "text/markdown,application/json", "text/html"].each do |accept|
         html = request(url, "HTTP_ACCEPT" => accept)
         expect(html[Rack::CONTENT_TYPE]).to eq("text/html")
-        expect(html["vary"]).to eq("Accept")
+        expect(html["vary"]).to eq("Accept, X-Requested-With")
         json = request(url, xhr.merge("HTTP_ACCEPT" => accept))
         expect(json[Rack::CONTENT_TYPE]).to eq("application/json")
-        expect(json["vary"]).to eq("Accept")
+        expect(json["vary"]).to eq("Accept, X-Requested-With")
       end
     end
 
@@ -435,7 +437,7 @@ describe Rack::MiniProfiler do
       response = request("#{results}?id=missing", "HTTP_ACCEPT" => "text/markdown")
       expect_report(response, 503)
       expect(response.body).not_to include("database secret", "missing")
-      expect(response["vary"]).to eq("Accept")
+      expect(response["vary"]).to eq("Accept, X-Requested-With")
       expect(calls).to be_empty
     end
 

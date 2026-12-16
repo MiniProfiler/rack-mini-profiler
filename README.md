@@ -280,7 +280,9 @@ Add `?pp=profile-memory` to the URL of any request while Rack::MiniProfiler is e
 
 To keep the original response (for example, a JSON API response), append `?pp=async-profile-memory` or send `X-Rack-Mini-Profiler: async-profile-memory`. Open the path in the `X-MiniProfiler-Memory-Path` response header on the same origin, or click **memory** in the saved profile. For redirects, look at the original response. Opening the report does not repeat the request.
 
-Only the explicitly requested call is profiled. **Async means you can read the report later**, not that profiling runs in the background. `memory_profiler` slows down the request and can include allocations from other threads in the process. Use it in development with `enable_advanced_debugging_tools` enabled. If the gem is not loaded, advanced tools are disabled, the options are invalid or another memory capture is running, the app responds without a memory link.
+Only the explicitly requested call is profiled. **Async means you can read the report later**, not that profiling runs in the background. `memory_profiler` slows down the request and can include allocations from other threads in the process. Use it in development with `enable_advanced_debugging_tools` enabled. If the gem is not loaded or advanced tools are disabled, async profiling returns the app response without a memory link.
+
+GC and memory profiling share a lock per process. If it is busy, `?pp=profile-memory` and `?pp=profile-gc` return 503, and async memory profiling skips the capture. `?pp=profile-memory` returns 422 if its report exceeds 4 MiB.
 
 Saved reports omit string samples but can still contain sensitive file and class names. They expire with the profile and require advanced tools and the same `user_provider` identity (by default, IP address) to read. If you customize `user_provider`, it must also work on profiler resource requests, before downstream middleware or controllers run. No link is returned if the report exceeds 512 KiB or cannot be saved.
 
@@ -288,15 +290,15 @@ Additional query parameters can be used to filter the results.
 
 * `memory_profiler_allow_files` - filename pattern to include (default is all files)
 * `memory_profiler_ignore_files` - filename pattern to exclude (default is no exclusions)
-* `memory_profiler_top` - number of results per section (defaults to 50, capped at 100 for saved reports)
+* `memory_profiler_top` - number of results per section (defaults to 50; capped at 1,000 for direct reports and 100 for saved reports)
 
-The allow/ignore patterns will be treated as regular expressions.
+The allow/ignore regular expressions can total at most 4,096 bytes, including separators between multiple allow patterns. They must be linear-time on CRuby. Invalid options return 400 for `?pp=profile-memory`; async profiling skips the capture and returns the original response without a memory link.
 
 Example: `?pp=profile-memory&memory_profiler_allow_files=active_record|app`
 
 There are two additional `pp` options that can be used to analyze memory which do not require the `memory_profiler` gem
 
-* Use `?pp=profile-gc` to report on Garbage Collection statistics
+* Use `?pp=profile-gc` to report on garbage collection statistics. The string stats section is capped at 512 KiB.
 * Use `?pp=analyze-memory` to report on ObjectSpace statistics
 
 ### Snapshots Sampling
@@ -311,13 +313,17 @@ To test locally with `:allow_authorized`, set `snapshot_every_n_requests = 1`, m
 
 After enabling snapshots sampling, you can see the snapshots that have been collected at `/mini-profiler-resources/snapshots` (or if you changed the `base_url_path` config, substitute `mini-profiler-resources` with your value of the config). You'll see on that page a table where each row represents a group of snapshots with the duration of the worst snapshot in that group. The worst snapshot in a group is defined as the snapshot whose request took longer than all of the snapshots in the same group. Snapshots grouped by HTTP method and path of the request, and if your application is a Rails app, Mini Profiler will try to convert the path to `controller#action` and group by that instead of request path. Clicking on a group will display the snapshots of that group sorted from worst to best. From there, you can click on a snapshot's ID to see the snapshot with all the performance metrics that were collected.
 
-Access to the snapshots page is restricted to only those who can see the speed badge on their own requests, see the section below this one about access control.
+All viewers who pass [profiler authorization](#access-control-in-non-development-environments) can see the same snapshots; they are not scoped per user.
+
+New sampled snapshots omit query strings from the page and root timing names before storage or transport. This does not change interactive profiles, existing snapshots, or custom fields.
 
 Mini Profiler will keep a maximum of 50 snapshot groups and a maximum of 15 snapshots per group making the default maximum number of snapshots in the system 750. The default group and per group limits can be changed via the `max_snapshot_groups` and `max_snapshots_per_group` configuration options, see the configurations table below.
 
 #### Snapshots Transporter
 
 Mini Profiler can be configured so that it sends snapshots over HTTP using the snapshots transporter. The main use-case of the transporter is to allow the aggregation of snapshots from multiple applications/sources in a single place. To enable the snapshots transporter, you need to provide a destination URL to the `snapshots_transport_destination_url` config, and a secure key to the `snapshots_transport_auth_key` config (will be used for authorization). Both of these configs are required for the transporter to be enabled. The destination URL must use `https://` (plain `http://` is accepted only for `localhost` or loopback addresses, or when `snapshots_transport_allow_http` is `true`).
+
+The transporter caches its settings the first time it is used in each process. Configure it at boot and restart the application processes to change the destination or key.
 
 The transporter uses a buffer to temporarily hold snapshots in memory with a limit of 100 snapshots. Every 30 seconds, *if* the buffer is not empty, the transporter will make a `POST` request with the buffer content to the destination URL. Requests made by the transporter will have a `Mini-Profiler-Transport-Auth` header with the value of the `snapshots_transport_auth_key` config. The destination should only accept requests that include this header AND the header's value matches the key you set to the `snapshots_transport_auth_key` config.
 
@@ -360,9 +366,9 @@ In those cases use:
 Rack::MiniProfiler.config.authorization_mode = :allow_authorized
 ```
 
-When deciding to fully profile a page mini profiler consults with the `authorization_mode`
+In `:allow_authorized`, Mini Profiler keeps ordinary profiles only when `authorize_request` is called for that request. The `__profilin` viewer cookie carries shared, rotating tokens validated against profiler storage. They are not per-user and are not tied to application logout.
 
-By default in production we attempt to set the authorization mode to `:allow_authorized` meaning that end user will only be able to see requests where somewhere `Rack::MiniProfiler.authorize_request` is invoked.
+Use `pre_authorize_cb` to require current authorization from trusted authentication middleware on every request, including profiler resources. Controller callbacks run too late to prevent captures that wrap the application from starting.
 
 In development we run in the `:allow_all` authorization mode meaning every request is profiled and displayed to the end user.
 
@@ -530,18 +536,17 @@ _Note:_ The GUID (`data-version` and the `?v=` parameter on the `src` and `data-
 
 Open `/rack-mini-profiler/requests` to see the speed badge for an API that doesn't render HTML.
 
-With `:allow_authorized`, first visit an endpoint that calls `Rack::MiniProfiler.authorize_request`. Use the same `__profilin` cookie and [user identity](#user-result-segregation) for subsequent API requests and the viewer. Without a valid cookie, the request goes to your app, which may return 404.
+With `:allow_authorized`, first visit an endpoint that calls `Rack::MiniProfiler.authorize_request`. Keep the `__profilin` cookie for subsequent API requests and the viewer, and use the same [user identity](#user-result-segregation) to see your API results. Without a valid cookie or early authorization, the viewer request goes to your app, which may return 404.
 
-The viewer doesn't run controller callbacks. To let admins open it directly, check the user supplied by trusted authentication middleware **before** MiniProfiler:
+The viewer doesn't run controller callbacks. This example gates profiler access on every request and lets admins open the viewer directly. The authenticated user must come from trusted middleware that runs **before** MiniProfiler:
 
 ```ruby
 previous = Rack::MiniProfiler.config.pre_authorize_cb
 Rack::MiniProfiler.config.pre_authorize_cb = lambda do |env|
   next false if previous && !previous.call(env)
-  if env['PATH_INFO'] == '/rack-mini-profiler/requests'
-    next false unless env['my_app.current_user']&.admin?
-    Rack::MiniProfiler.authorize_request
-  end
+  next false unless env['my_app.current_user']&.admin?
+
+  Rack::MiniProfiler.authorize_request if env['PATH_INFO'] == '/rack-mini-profiler/requests'
   true
 end
 ```
@@ -571,7 +576,7 @@ The available configuration options are:
 
 Option                              | Default                                                 | Description
 ------------------------------------|---------------------------------------------------------|------------------------
-pre_authorize_cb                    | Rails: dev only<br>Rack: always on                      | A lambda callback that returns true to make mini_profiler visible on a given request.
+pre_authorize_cb                    | Rails: except test<br>Rack: always on                    | Return false to deny profiler access before the app runs. Snapshot sampling can still run.
 on_profile_complete                 | `nil`                                                   | Receive a [summary of each completed profile](#profile-completion-callback).
 position                            | `'top-left'`                                            | Display mini_profiler on `'top-right'`, `'top-left'`, `'bottom-right'` or `'bottom-left'`.
 skip_paths                          | `[]`                                                    | An array of paths that skip profiling. Both `String` and `Regexp` are acceptable in the array.

@@ -6,13 +6,20 @@ require "mini_profiler/memory_report"
 module Rack
   class MiniProfiler
     module Actions
+      PROFILER_HEADERS = {
+        Rack::CACHE_CONTROL => "no-store",
+        "x-content-type-options" => "nosniff",
+        "referrer-policy" => "no-referrer",
+        "x-frame-options" => "SAMEORIGIN",
+      }.freeze
+
       # The in-page viewer must distinguish reports from ordinary app responses
       # when a request is skipped, discarded or no longer authorized.
-      REPORT_HEADERS = { "x-miniprofiler-report" => "1", Rack::CACHE_CONTROL => "no-store" }.freeze
+      REPORT_HEADERS = PROFILER_HEADERS.merge("x-miniprofiler-report" => "1").freeze
 
       def serve_settings(env, client_settings)
         request = Rack::Request.new(env)
-        headers = { Rack::CACHE_CONTROL => "no-store" }
+        headers = PROFILER_HEADERS.dup
         if request.post?
           return 403, headers, [] unless env["HTTP_X_REQUESTED_WITH"] == "XMLHttpRequest"
           return 415, headers, [] unless request.media_type == "application/x-www-form-urlencoded"
@@ -62,16 +69,24 @@ module Rack
       def serve_snapshot(env)
         return text_result(SNAPSHOTS_UNAVAILABLE, status: 404) unless @can_list_snapshots
 
-        status = 200
-        headers = { "content-type" => "text/html" }
-        qp = Rack::Utils.parse_nested_query(env["QUERY_STRING"])
-        if group_name = qp["group_name"]
-          list = @storage.snapshots_group(group_name)
-          list.each { |snapshot| snapshot[:url] = url_for_snapshot(snapshot[:id], group_name, env) }
+        params = action_parameters(env)
+        group_name = params["group_name"] if params
+        unless params && (group_name.nil? || (String === group_name && group_name.valid_encoding?))
+          return text_result("Invalid snapshot group.", status: 400)
+        end
+
+        headers = PROFILER_HEADERS.merge(Rack::CONTENT_TYPE => "text/html")
+        if group_name
+          list =
+            snapshot_rows(@storage.snapshots_group(group_name)) do |snapshot|
+              url_for_snapshot(snapshot[:id], group_name, env)
+            end
           data = { group_name: group_name, list: list }
         else
-          list = @storage.snapshots_overview
-          list.each { |group| group[:url] = url_for_snapshots_group(group[:name], env) }
+          list =
+            snapshot_rows(@storage.snapshots_overview) do |group|
+              url_for_snapshots_group(group[:name], env)
+            end
           data = {
             page: "overview",
             list: list,
@@ -84,7 +99,7 @@ module Rack
           #{html_safe_json(data.to_json)}
           </div>
         HTML
-        response = Rack::Response.new([], status, headers)
+        response = Rack::Response.new([], 200, headers)
 
         response.write <<~HTML
           <!DOCTYPE html>
@@ -116,10 +131,7 @@ module Rack
 
       LIVE_REPORT_ACTIONS = %w[agent results async-profile-memory].freeze
       AGENT_DETAILS = %w[summary default high].freeze
-      AGENT_HEADERS = {
-        Rack::CACHE_CONTROL => "no-store",
-        "x-content-type-options" => "nosniff",
-      }.freeze
+      RESULTS_VARY = "Accept, X-Requested-With"
 
       # Keep duplicates visible and reject invalid escapes/UTF-8 rather than scrubbing them.
       def report_query(query)
@@ -202,7 +214,7 @@ module Rack
           else
             browser_results(request, env)
           end
-        result[1]["vary"] = "Accept"
+        result[1]["vary"] = RESULTS_VARY
         result
       end
 
@@ -231,7 +243,7 @@ module Rack
         return agent_error(404) unless page
         return markdown_report(env, page, detail, id, group) if format == "md"
 
-        [200, AGENT_HEADERS.merge(Rack::CONTENT_TYPE => "application/json"), [page.to_json]]
+        [200, PROFILER_HEADERS.merge(Rack::CONTENT_TYPE => "application/json"), [page.to_json]]
       end
 
       def resource_path(env, endpoint, query)
@@ -253,7 +265,7 @@ module Rack
       end
 
       def html_report(env, page)
-        headers = AGENT_HEADERS.merge(REPORT_HEADERS)
+        headers = REPORT_HEADERS.dup
         headers[Rack::CONTENT_TYPE] = "text/html; charset=utf-8"
         [200, headers, [generate_html(page, env, page.to_browser_json)]]
       end
@@ -272,14 +284,14 @@ module Rack
           return agent_error(422, "#{message} Raise agent_high_max_bytes to allow larger reports.")
         end
 
-        headers = AGENT_HEADERS.merge(REPORT_HEADERS)
+        headers = REPORT_HEADERS.dup
         headers[Rack::CONTENT_TYPE] = "text/markdown; charset=utf-8"
         [200, headers, body]
       end
 
       def agent_error(status, message = Rack::Utils::HTTP_STATUS_CODES.fetch(status))
         headers =
-          AGENT_HEADERS.merge(
+          PROFILER_HEADERS.merge(
             Rack::CONTENT_TYPE => "text/plain; charset=utf-8",
             "x-miniprofiler-report" => "error",
           )
@@ -289,21 +301,24 @@ module Rack
       def browser_results(request, env)
         id = request.params["id"]
         group_name = request.params["group"]
+        headers = PROFILER_HEADERS.merge("vary" => RESULTS_VARY)
         is_snapshot = group_name && group_name.size > 0
         if is_snapshot
-          return text_result(SNAPSHOTS_UNAVAILABLE, status: 404) unless @can_load_snapshot
+          unless @can_load_snapshot
+            return text_result(SNAPSHOTS_UNAVAILABLE, status: 404, headers: headers)
+          end
           page_struct = @storage.load_snapshot(id, group_name)
         else
           page_struct = @storage.load(id)
         end
         if !page_struct && is_snapshot
           id = ERB::Util.html_escape(id)
-          return 404, {}, ["Snapshot with id '#{id}' not found"]
+          return 404, headers, ["Snapshot with id '#{id}' not found"]
         elsif !page_struct
           @storage.set_viewed(user(env), id)
           id = ERB::Util.html_escape(id)
           user_info = ERB::Util.html_escape(user(env))
-          return 404, {}, ["Request not found: #{id} - user #{user_info}"]
+          return 404, headers, ["Request not found: #{id} - user #{user_info}"]
         end
         # Shared links can be read by anyone with the ID, but only the profile's
         # owner may attach client timings and mark it viewed.
@@ -317,16 +332,16 @@ module Rack
 
         result_json = page_struct.to_browser_json
         if request.xhr?
-          [200, { "content-type" => "application/json" }, [result_json]]
+          [200, headers.merge(Rack::CONTENT_TYPE => "application/json"), [result_json]]
         else
           # Otherwise give the HTML back
           html = generate_html(page_struct, env, result_json)
-          [200, { "content-type" => "text/html" }, [html]]
+          [200, headers.merge(Rack::CONTENT_TYPE => "text/html"), [html]]
         end
       end
 
       def serve_flamegraphs(env)
-        headers = AGENT_HEADERS.dup
+        headers = PROFILER_HEADERS.dup
         return 405, headers.merge("allow" => "GET"), [] unless env["REQUEST_METHOD"] == "GET"
         unless @can_list_flamegraphs
           return(
@@ -365,11 +380,15 @@ module Rack
         if !page_struct
           id = ERB::Util.html_escape(id)
           user_info = ERB::Util.html_escape(user(env))
-          return 404, {}, ["Request not found: #{id} - user #{user_info}"]
+          return 404, PROFILER_HEADERS.dup, ["Request not found: #{id} - user #{user_info}"]
         end
 
         if !page_struct[:flamegraph]
-          return 404, {}, ["No flamegraph available for #{ERB::Util.html_escape(id)}"]
+          return [
+            404,
+            PROFILER_HEADERS.dup,
+            ["No flamegraph available for #{ERB::Util.html_escape(id)}"]
+          ]
         end
 
         self.flamegraph(page_struct[:flamegraph], page_struct[:request_path], env)
@@ -386,6 +405,16 @@ module Rack
             discard: -> { discarded = discard_profile? },
           )
         return client_settings.handle_cookie(response) if discarded
+        unless response
+          return(
+            client_settings.handle_cookie(
+              text_result(
+                "GC or memory profiling is already in progress in this process.",
+                status: 503,
+              ),
+            )
+          )
+        end
 
         status, headers, body = response
         client_settings.handle_cookie([status, headers.merge(REPORT_HEADERS), body])
@@ -422,7 +451,7 @@ module Rack
         report = page[:memory_report]
         return memory_error(404) unless MemoryReport.valid?(report)
 
-        [200, AGENT_HEADERS.merge(Rack::CONTENT_TYPE => "text/plain; charset=utf-8"), [report]]
+        [200, PROFILER_HEADERS.merge(Rack::CONTENT_TYPE => "text/plain; charset=utf-8"), [report]]
       end
 
       def serve_profile_memory(env, client_settings)
@@ -476,12 +505,35 @@ module Rack
           )
         end
 
-        result = StringIO.new
-        report.pretty_print(result)
-        client_settings.handle_cookie(text_result(result.string))
+        text = MemoryReport.format_sync(report)
+        unless text
+          return(
+            client_settings.handle_cookie(
+              text_result(
+                "Memory report exceeds the output size limit. Lower memory_profiler_top or use " \
+                  "memory_profiler_allow_files or memory_profiler_ignore_files to narrow the report.",
+                status: 422,
+              ),
+            )
+          )
+        end
+
+        client_settings.handle_cookie(text_result(text))
       end
 
       private
+
+      def snapshot_rows(rows)
+        rows.filter_map do |row|
+          row = row.merge(url: yield(row))
+          # Check the entire row (including nested custom fields) without rewriting
+          # stored text or changing the keys used in links to valid snapshots.
+          row.to_json
+          row
+        rescue JSON::GeneratorError, EncodingError
+          nil
+        end
+      end
 
       def memory_error(
         status,
@@ -489,7 +541,7 @@ module Rack
         headers: nil,
         body: nil
       )
-        response_headers = AGENT_HEADERS.merge(Rack::CONTENT_TYPE => "text/plain; charset=utf-8")
+        response_headers = PROFILER_HEADERS.merge(Rack::CONTENT_TYPE => "text/plain; charset=utf-8")
         response_headers.merge!(headers) if headers
         [status, response_headers, body || [message]]
       end

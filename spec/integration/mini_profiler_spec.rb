@@ -906,11 +906,18 @@ describe Rack::MiniProfiler do
         expect(last_response.status).to eq(403)
         expect(last_response.body).to eq("<html><h1>you are not allowed here</h1></html>")
         expect(last_response.headers["X-MiniProfiler-Report"]).to be_nil
+        expect(last_response["X-Content-Type-Options"]).to be_nil
+        expect(last_response["Referrer-Policy"]).to be_nil
+        expect(last_response["X-Frame-Options"]).to be_nil
         expect(GC.enable).to be(false)
 
         get "/explicitly-allowed?pp=profile-gc"
         expect(last_response.status).to eq(200)
         expect(last_response.headers["X-MiniProfiler-Report"]).to eq("1")
+        expect(last_response[Rack::CACHE_CONTROL]).to eq("no-store")
+        expect(last_response["X-Content-Type-Options"]).to eq("nosniff")
+        expect(last_response["Referrer-Policy"]).to eq("no-referrer")
+        expect(last_response["X-Frame-Options"]).to eq("SAMEORIGIN")
         expect(last_response[Rack::CONTENT_TYPE]).to include("text/plain")
         expect(last_response.body).to include(
           "ObjectSpace delta caused by request:",

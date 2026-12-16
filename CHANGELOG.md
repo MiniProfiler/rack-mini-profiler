@@ -3,7 +3,11 @@
 ## Unreleased
 
 - [BREAKING CHANGE] Require Ruby 3.3 or later. rack-mini-profiler now only supports Ruby versions that have not reached end of life.
-- [FIX] Keep the profiling cookie when serving profiler assets in `:allow_authorized` mode; slow asset responses no longer delete it.
+- [FIX] Keep the profiling cookie when serving slow profiler assets in `:allow_authorized` mode. When issuing a new token for a cookie without a valid one, drop inherited overrides that increase SQL backtrace capture but keep profiling and SQL backtrace opt-outs.
+- [FIX] Send no-store, no-sniff, no-referrer and same-origin framing headers on profiler pages and reports. Preserve an app's stricter `X-Frame-Options: DENY` on text reports, and set `Vary` for negotiated results and live flamegraphs.
+- [FIX] Reject unsafe paths in **more** links and open share, flamegraph and memory links without an opener or referrer.
+- [FIX] Omit query strings from new sampled snapshot names, reject malformed snapshot group queries, and skip snapshot rows that cannot be encoded.
+- [FIX] Escape untrusted Markdown metadata and visibly escape Unicode line separators in detailed SQL reports.
 - [BREAKING CHANGE] The snapshots transporter requires an `https://` destination (plain `http://` is allowed for `localhost`/loopback hosts or with `config.snapshots_transport_allow_http = true`) and stays disabled with a warning otherwise. Network errors count as failed requests and back off instead of ending the transporter thread.
 - [CHANGED] `skip_sql_param_names` now defaults to Rails' `filter_parameters` list, matched case-insensitively (`/passw|email|secret|token|_key|crypt|salt|certificate|otp|ssn|cvv|cvc/i`), instead of `/password/`. Positional binds, SQL literals and query strings are still not filtered.
 - [BREAKING CHANGE] Remove the unused `TimerStruct::Client.init_instrumentation`, `TimerStruct::Client.instrument` and `Context#mpt_init`.
@@ -14,7 +18,8 @@
 - [FIX] Require per-request authorization in `:allow_authorized` mode before returning `?pp=profile-gc`, `?pp=profile-memory`, or missing-gem responses. `?pp=enable` no longer re-enables a globally disabled profiler (`config.enabled = false`).
 - [ADDED] Find saved flamegraphs by request path at `/mini-profiler-resources/flamegraphs` with MemoryStore, FileStore or RedisStore. [#572](https://github.com/MiniProfiler/rack-mini-profiler/issues/572)
 - [ADDED] Keep the original response with `?pp=async-profile-memory` and open the saved allocation report via `X-MiniProfiler-Memory-Path`. [#671](https://github.com/MiniProfiler/rack-mini-profiler/issues/671)
-- [FIX] Prevent overlapping memory captures in the same process. `?pp=profile-memory` returns 503 when busy and 400 for invalid profiling options.
+- [FIX] Serialize GC and memory captures with a shared per-process lock and restore the prior GC state. Direct captures return 503 when busy; direct memory reports return 400 for invalid options and 422 above 4 MiB. Limit memory report rows and file regexes, and cap GC string stats at 512 KiB.
+- [FIX] Bound the size and match time of exception trace regex filters.
 - [FIX] Skip the badge and profile links when a storage backend explicitly returns `false` from `save`.
 - [FIX] Include the application mount in `X-MiniProfiler-Flamegraph-Path` and return the header for saved async flamegraphs on redirects and errors. [#220](https://github.com/MiniProfiler/rack-mini-profiler/issues/220)
 - [ADDED] Open a saved API request's interactive profile via `X-MiniProfiler-Results-Path`, or use `?pp=results` to return the HTML profile instead of the app response. [#377](https://github.com/MiniProfiler/rack-mini-profiler/issues/377)

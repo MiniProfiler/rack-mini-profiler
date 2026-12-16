@@ -2,7 +2,7 @@
 
 describe Rack::MiniProfiler::GCProfiler do
   before :each do
-    @app = lambda { |env| env }
+    @app = ->(_env) { [200, {}, ["ok"]] }
     @env = {}
     @profiler = Rack::MiniProfiler::GCProfiler.new
   end
@@ -12,13 +12,85 @@ describe Rack::MiniProfiler::GCProfiler do
       GC.disable
 
       expect { @profiler.profile_gc(@app, @env) }.to_not change { GC.disable }
-
-      # Let's re-enable the GC for the rest of the test suite
+    ensure
       GC.enable
     end
 
     it "keeps the GC enabled if it was enabled previously" do
       expect { @profiler.profile_gc(@app, @env) }.to_not change { GC.enable }
+    end
+
+    it "restores GC and releases the capture lock when the app raises" do
+      expect(@app).to receive(:call).once.and_raise(ArgumentError, "app failed")
+
+      expect { @profiler.profile_gc(@app, @env) }.to raise_error(ArgumentError, "app failed")
+      expect(GC.enable).to be(false)
+      expect(@profiler.profile_gc(->(_env) { [200, {}, ["ok"]] }, @env).first).to eq(200)
+    end
+
+    it "releases the lock without changing GC if setup fails before disabling it" do
+      GC.disable
+      allow(GC).to receive(:start).and_raise("setup failed")
+      expect(@app).not_to receive(:call)
+
+      expect { @profiler.profile_gc(@app, @env) }.to raise_error("setup failed")
+      expect(GC.enable).to be(true)
+      expect(Rack::MiniProfiler::MemoryReport::LOCK).not_to be_locked
+    ensure
+      GC.enable
+    end
+
+    it "does not call the app or change GC when the lock is held by the current thread" do
+      expect(GC).not_to receive(:start)
+      expect(GC).not_to receive(:disable)
+      expect(GC).not_to receive(:enable)
+      expect(@app).not_to receive(:call)
+      discard = -> { raise "discard was called" }
+
+      Rack::MiniProfiler::MemoryReport::LOCK.synchronize do
+        expect(@profiler.profile_gc(@app, @env, discard: discard)).to be_nil
+      end
+    end
+
+    it "blocks concurrent GC and memory captures without changing the running capture's GC state" do
+      started = Queue.new
+      release = Queue.new
+      app = ->(_env) do
+        started << true
+        release.pop(timeout: 5)
+        [200, {}, ["ok"]]
+      end
+      worker = Thread.new { @profiler.profile_gc(app, @env) }
+      begin
+        expect(started.pop(timeout: 5)).to be(true)
+        expect(@app).not_to receive(:call)
+        expect(described_class.new.profile_gc(@app, @env)).to be_nil
+        expect(GC.disable).to be(true)
+        expect(Rack::MiniProfiler::MemoryReport.capture({}) { @app.call(@env) }).to be_nil
+        expect(GC.disable).to be(true)
+      ensure
+        release << true
+        worker.join
+      end
+      expect(worker.value.first).to eq(200)
+      expect(GC.enable).to be(false)
+    end
+
+    it "keeps ordinary string rows and truncates the string section by bytes" do
+      stub_const("#{described_class}::MAX_STRING_STATS_BYTES", 64)
+      allow(@profiler).to receive(:analyze_strings).and_return("small" => 3, ("é" * 20) => 2)
+      _, _, body = @profiler.profile_gc(@app, @env)
+
+      rows = body.join.split("String stats:\n------------\n", 2).last
+      expect(rows).to eq("3 : small\n[String stats truncated]\n")
+      expect(rows.bytesize).to be <= 64
+    end
+
+    it "prints ordinary string stats unchanged in frequency order" do
+      allow(@profiler).to receive(:analyze_strings).and_return("one" => 1, "two" => 2)
+      _, _, body = @profiler.profile_gc(@app, @env)
+
+      expect(body.join).to end_with("String stats:\n------------\n2 : two\n1 : one\n")
     end
 
     it "returns the original response without closing the body or analyzing when discarded" do

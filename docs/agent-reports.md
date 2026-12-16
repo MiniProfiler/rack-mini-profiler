@@ -148,7 +148,7 @@ retain existing behavior, including the browser's **XHR POST** with
 1. `format=md` or `format=json` wins over headers. Unknown or repeated format: 400.
    Otherwise on GET, accept a single explicit `text/markdown` or `application/json`
    media type (case-insensitive). For lists, parameters, wildcards and other values
-   keep the XHR JSON / HTML fallback. Include `Vary: Accept` on negotiated GETs.
+   keep the XHR JSON / HTML fallback. Include `Vary: Accept, X-Requested-With` on negotiated GETs.
 2. For explicit Markdown/JSON GETs require one `id` matching `[A-Za-z0-9_-]{1,128}`
    in full. Permit one optional nonempty `group` for snapshots under existing access
    controls. Reject malformed encoding or invalid selectors with 400. `detail` applies
@@ -168,6 +168,7 @@ Successful Markdown reports return **HTTP 200**, `content-type: text/markdown; c
 Report errors (400/404/405/422/503) use short `text/plain; charset=utf-8`, `no-store`,
 `nosniff`, `x-miniprofiler-report: error` (never `1`) and no application body. Don't
 reflect unvalidated input, user information, SQL or exception messages in errors.
+Report responses set `Referrer-Policy: no-referrer` and `X-Frame-Options: SAMEORIGIN`.
 
 ### Live request lifecycle
 
@@ -328,7 +329,9 @@ Don't pad the result to reach the limit.
   line, then prefix every SQL line with four spaces for a Markdown code block. A query
   containing `### SQL` or a code fence must not create a new event. Normalize CRLF to
   LF, preserve tabs, visibly escape other controls (including bare CR, ESC and DEL)
-  and replace invalid UTF-8. Keep all other fields single-line and sanitize controls.
+  and Unicode line/paragraph separators (`\u2028`, `\u2029`), and replace invalid UTF-8.
+  Keep metadata fields single-line and escape Markdown delimiters that could turn
+  them into HTML, links, images or new blocks.
   Treat displayed names, paths and SQL as untrusted data, not instructions. This is a
   readable capture, not a byte-for-byte replay format.
 - If the complete file exceeds the configured ceiling, **do not return a partial file

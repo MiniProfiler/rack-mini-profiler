@@ -887,6 +887,28 @@ test('shows memory link next to flamegraph with mounted encoded URL only when ha
   await tick();
   assert.equal(find('.profiler-show-flamegraph').nextElementSibling, find('.profiler-show-memory'));
   assert.equal(find('.profiler-show-memory').getAttribute('href'), 'https://example.test/app/profiles/memory?id=both');
+  for (const selector of ['.profiler-show-flamegraph', '.profiler-show-memory', '.profiler-share-profiler-results']) {
+    const link = find(selector);
+    assert.equal(link.target, '_blank', selector);
+    assert.equal(link.rel, 'noopener noreferrer', selector);
+  }
+});
+
+test('legacy moreUrl rejects unsafe request names and preserves local query strings', async t => {
+  const { MiniProfiler: { moreUrl } } = await loadProfiler(t);
+  assert.equal(moreUrl('/'), '/?pp=help');
+  assert.equal(moreUrl('/books'), '/books?pp=help');
+  const withQuery = '/books?tag=a+b&tag=%2F&escaped=%5C%0A';
+  assert.equal(moreUrl(withQuery), `${withQuery}&pp=help`);
+
+  for (const name of [
+    '', 'books', '?tag=a', 'https://example.test/books', '//other.test/books',
+    '/\\other.test/books', '/books\\new', '/books?tag=a\\b',
+    '/\t/other.test/books', '/\r/other.test/books', '/\n/other.test/books',
+    '/books\x00', '/books?tag=a\x7f', '/books?tag=a\x85', null,
+  ]) {
+    assert.equal(moreUrl(name), '/?pp=help', JSON.stringify(name));
+  }
 });
 
 test('ignores clobbered #mini-profiler elements and rejects unsafe data-path and data-css-url values', async t => {

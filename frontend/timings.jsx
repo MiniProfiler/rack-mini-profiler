@@ -21,12 +21,12 @@ function ActionLinks({ page, options }) {
         <a class="profiler-flamegraphs-page-link" href={`${path}flamegraphs`}>flamegraph history</a>
       )}
       {page.has_flamegraph && (
-        <a href={`${path}flamegraph?id=${id}`} class="profiler-show-flamegraph" target="_blank">flamegraph</a>
+        <a href={`${path}flamegraph?id=${id}`} class="profiler-show-flamegraph" target="_blank" rel="noopener noreferrer">flamegraph</a>
       )}
       {page.has_memory_report && (
-        <a href={`${path}memory?id=${id}`} class="profiler-show-memory" target="_blank">memory</a>
+        <a href={`${path}memory?id=${id}`} class="profiler-show-memory" target="_blank" rel="noopener noreferrer">memory</a>
       )}
-      <a href={`${path}results?id=${id}`} class="profiler-share-profiler-results" target="_blank">share</a>
+      <a href={`${path}results?id=${id}`} class="profiler-share-profiler-results" target="_blank" rel="noopener noreferrer">share</a>
       <More page={page} path={path} group={snapshotGroup} />
     </>
   );

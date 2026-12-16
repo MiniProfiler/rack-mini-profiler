@@ -32,6 +32,10 @@ module Rack
     AuthorizationState = Struct.new(:authorized)
     private_constant :AuthorizationState
 
+    TRACE_FILTER_MAX_BYTES = 1024
+    TRACE_FILTER_TIMEOUT = 0.05 # seconds per match
+    private_constant :TRACE_FILTER_MAX_BYTES, :TRACE_FILTER_TIMEOUT
+
     class << self
       include Rack::MiniProfiler::ProfilingMethods
       attr_accessor :subscribe_sql_active_record
@@ -346,9 +350,25 @@ module Rack
         if matches_action?("flamegraph", actions) || matches_action?("async-flamegraph", actions) ||
              actions["HTTP_REFERER"] =~ /pp=async-flamegraph/
           if defined?(StackProf) && StackProf.respond_to?(:run)
+            options =
+              action_parameters(env)&.values_at(
+                "flamegraph_sample_rate",
+                "flamegraph_mode",
+                "flamegraph_ignore_gc",
+              )
+            unless options&.all? { |option|
+                     option.nil? || (String === option && option.valid_encoding?)
+                   }
+              return(
+                client_settings.handle_cookie(
+                  text_result("Invalid flamegraph options.", status: 400),
+                )
+              )
+            end
+
             # do not sully our profile with mini profiler timings
             current.measure = false
-            match_data = action_parameters(env)["flamegraph_sample_rate"]
+            match_data, mode_match_data, ignore_gc_match_data = options
 
             if match_data && !match_data[1].to_f.zero?
               sample_rate = match_data[1].to_f
@@ -356,15 +376,11 @@ module Rack
               sample_rate = config.flamegraph_sample_rate
             end
 
-            mode_match_data = action_parameters(env)["flamegraph_mode"]
-
             if mode_match_data && %i[cpu wall object custom].include?(mode_match_data.to_sym)
               mode = mode_match_data.to_sym
             else
               mode = config.flamegraph_mode
             end
-
-            ignore_gc_match_data = action_parameters(env)["flamegraph_ignore_gc"]
 
             if ignore_gc_match_data
               ignore_gc = ignore_gc_match_data == "true"
@@ -420,11 +436,12 @@ module Rack
       if trace_exceptions
         body.close if body.respond_to? :close
 
-        query_params = action_parameters(env)
-        trace_exceptions_filter = query_params["trace_exceptions_filter"]
-        if trace_exceptions_filter
-          trace_exceptions_regex = Regexp.new(trace_exceptions_filter)
-          exceptions.reject! { |ex| ex.class.name =~ trace_exceptions_regex }
+        unless filter_trace_exceptions(exceptions, action_parameters(env))
+          return(
+            client_settings.handle_cookie(
+              text_result("Invalid trace-exceptions options.", status: 400),
+            )
+          )
         end
 
         return client_settings.handle_cookie(dump_exceptions exceptions)
@@ -453,10 +470,13 @@ module Rack
         body.close if body.respond_to? :close
         # The in-page viewer needs only the sampled data, not a second HTML page.
         if env["HTTP_ACCEPT"] == "application/vnd.rack-mini-profiler+json"
-          headers = REPORT_HEADERS.merge(Rack::CONTENT_TYPE => "application/json")
+          headers =
+            REPORT_HEADERS.merge(Rack::CONTENT_TYPE => "application/json", "vary" => "Accept")
           return client_settings.handle_cookie([200, headers, [JSON.generate(flamegraph)]])
         end
-        return client_settings.handle_cookie(self.flamegraph(flamegraph, path, env))
+        result = self.flamegraph(flamegraph, path, env)
+        result[1]["vary"] = "Accept"
+        return client_settings.handle_cookie(result)
       elsif flamegraph # async-flamegraph
         page_struct[:has_flamegraph] = true
         page_struct[:flamegraph] = flamegraph
@@ -476,6 +496,10 @@ module Rack
 
     def action_parameters(env)
       Rack::Utils.parse_nested_query(env["QUERY_STRING"])
+    rescue Rack::QueryParser::InvalidParameterError,
+           Rack::QueryParser::ParameterTypeError,
+           Rack::QueryParser::ParamsTooDeepError
+      nil
     end
 
     def inject_profiler(env, status, headers, body)
@@ -676,10 +700,19 @@ module Rack
     end
 
     def text_result(body, status: 200, headers: nil)
-      headers = (headers || {}).merge(REPORT_HEADERS)
-      headers.delete(Rack::CONTENT_LENGTH)
-      headers[Rack::CONTENT_TYPE] = "text/plain; charset=utf-8"
-      [status, headers, [body]]
+      report_headers = REPORT_HEADERS.merge(Rack::CONTENT_TYPE => "text/plain; charset=utf-8")
+      if headers
+        # The replacement report may inherit headers from the app, with different casing.
+        if headers.any? { |name, value|
+             name.casecmp?("x-frame-options") && value.to_s.strip.casecmp?("DENY")
+           }
+          report_headers["x-frame-options"] = "DENY"
+        end
+        overridden = report_headers.keys.map(&:downcase) << Rack::CONTENT_LENGTH.downcase
+        report_headers =
+          headers.reject { |name, _| overridden.include?(name.downcase) }.merge(report_headers)
+      end
+      [status, report_headers, [body]]
     end
 
     def ids(env)
@@ -709,6 +742,23 @@ module Rack
     end
 
     private
+
+    def filter_trace_exceptions(exceptions, params)
+      return false unless params
+
+      filter = params["trace_exceptions_filter"]
+      return true if filter.nil?
+      unless String === filter && filter.valid_encoding? &&
+               filter.bytesize <= TRACE_FILTER_MAX_BYTES
+        return false
+      end
+
+      regexp = Regexp.new(filter, timeout: TRACE_FILTER_TIMEOUT)
+      exceptions.reject! { |ex| regexp.match?(ex.class.name) }
+      true
+    rescue RegexpError, Encoding::CompatibilityError
+      false
+    end
 
     def discard_profile?
       current&.discard || (config.authorization_required? && !MiniProfiler.request_authorized?)
@@ -769,7 +819,7 @@ module Rack
 
     def requests_page_response
       # Script injection mutates the HTML in place, so copy the shared template.
-      [200, { Rack::CONTENT_TYPE => "text/html" }, [blank_page_html.dup]]
+      [200, PROFILER_HEADERS.merge(Rack::CONTENT_TYPE => "text/html"), [blank_page_html.dup]]
     end
 
     def save_and_inject(env, page, response)
@@ -833,7 +883,8 @@ module Rack
     end
 
     def take_snapshot(env, start)
-      MiniProfiler.create_current(env, @config)
+      # Strip the query only from profiler names, leaving the application's env intact.
+      MiniProfiler.create_current(env.merge("QUERY_STRING" => ""), @config)
       Thread.current[:mp_ongoing_snapshot] = true
       results = @app.call(env)
       status = results[0].to_i

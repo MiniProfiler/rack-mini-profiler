@@ -1,6 +1,11 @@
 # frozen_string_literal: true
 
+require "mini_profiler/memory_report"
+
 class Rack::MiniProfiler::GCProfiler
+  MAX_STRING_STATS_BYTES = 512 * 1024
+  STRING_STATS_TRUNCATION = "[String stats truncated]\n"
+
   def initialize
     @ignore = []
     @ignore << @ignore.__id__
@@ -86,23 +91,30 @@ class Rack::MiniProfiler::GCProfiler
     [objects, memory_allocated]
   end
 
+  # A busy capture returns nil without touching GC or calling the app.
   def profile_gc(app, env, discard: nil)
+    locked = Rack::MiniProfiler::MemoryReport::LOCK.try_lock
+    return unless locked
+
     # for memsize_of
     require "objspace"
 
     # clean up before
     GC.start
     stat = GC.stat
-    prev_gc_state = GC.disable
-    stat_before = object_space_stats
-    response = app.call(env)
-    return response if discard&.call
+    begin
+      prev_gc_state = GC.disable
+      stat_before = object_space_stats
+      response = app.call(env)
+      return response if discard&.call
 
-    b = response[2]
-    b.close if b.respond_to? :close
-    stat_after = object_space_stats
-    # so we don't blow out on memory
-    prev_gc_state ? GC.disable : GC.enable
+      b = response[2]
+      b.close if b.respond_to? :close
+      stat_after = object_space_stats
+    ensure
+      # Resume the prior GC state before analyzing and formatting the report.
+      prev_gc_state ? GC.disable : GC.enable unless prev_gc_state.nil?
+    end
 
     diff = diff_object_stats(stat_before[:stats], stat_after[:stats])
     string_analysis = analyze_strings(stat_before[:ids], stat_after[:ids])
@@ -144,14 +156,24 @@ ObjectSpace stats:
 String stats:
 ------------\n"
 
+    remaining_bytes = MAX_STRING_STATS_BYTES - STRING_STATS_TRUNCATION.bytesize
     string_analysis
       .to_a
       .sort_by! { |_k, v| -v }
       .take(1000)
-      .each { |string, count| body << "#{count} : #{string}\n" }
+      .each do |string, count|
+        prefix = "#{count} : "
+        entry_bytes = prefix.bytesize + string.bytesize + 1
+        if entry_bytes > remaining_bytes
+          body << STRING_STATS_TRUNCATION
+          break
+        end
+        body << "#{prefix}#{string}\n"
+        remaining_bytes -= entry_bytes
+      end
 
     [200, { Rack::CONTENT_TYPE => "text/plain" }, body]
   ensure
-    prev_gc_state ? GC.disable : GC.enable
+    Rack::MiniProfiler::MemoryReport::LOCK.unlock if locked
   end
 end

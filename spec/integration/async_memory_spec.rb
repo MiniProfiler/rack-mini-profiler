@@ -171,6 +171,20 @@ describe Rack::MiniProfiler, "#profile_memory_async" do
     end
   end
 
+  it "skips tracing on oversized filters and malformed nested options without replaying requests" do
+    expect(MemoryProfiler).not_to receive(:report)
+    [
+      "memory_profiler_allow_files=#{"x" * (described_class::MemoryReport::MAX_PATTERN_BYTES + 1)}",
+      "memory_profiler_allow_files[path]=app&memory_profiler_allow_files[]=lib",
+    ].each do |option|
+      response = request.post("#{url}&#{option}")
+      expect(response.status).to eq(201)
+      expect(response.body).to eq('{"ok":true}')
+      expect(response[header]).to be_nil
+    end
+    expect(calls.size).to eq(2)
+  end
+
   it "does not save reports without a usable owner or issue links for failed writes" do
     storage = profiler.config.storage_instance
     expect(storage).to receive(:save).once.and_return(false)
@@ -232,8 +246,8 @@ describe Rack::MiniProfiler, "#profile_memory_async" do
   end
 
   it "propagates application exceptions and releases the process lock" do
-    expect(application).to receive(:call).once.and_raise("app error")
-    expect { request.post(url) }.to raise_error("app error")
+    expect(application).to receive(:call).once.and_raise(ArgumentError, "app error")
+    expect { request.post(url) }.to raise_error(ArgumentError, "app error")
     second = described_class.new(->(_env) { [200, {}, ["ok"]] })
     expect(Rack::MockRequest.new(second).get(url)[header]).not_to be_nil
   end
