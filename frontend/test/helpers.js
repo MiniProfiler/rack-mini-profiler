@@ -6,6 +6,19 @@ import { JSDOM } from 'jsdom';
 export const bundle = readFileSync('lib/html/includes.js', 'utf8');
 const css = readFileSync('lib/html/includes.css', 'utf8');
 
+// jsdom has no modal dialogs; enough to drive the more dialog.
+export function dialogSupport(window) {
+  window.HTMLDialogElement.prototype.showModal = function () {
+    this.trigger = window.document.activeElement;
+    this.open = true;
+    this.querySelector('button').focus();
+  };
+  window.HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+    this.trigger.focus();
+  };
+}
+
 export async function loadProfiler(t, { page, snapshots, settings, setup, url = 'https://example.test/' } = {}) {
   const { window } = new JSDOM('<!doctype html><head><script id="mini-profiler"></script></head><body></body>', {
     url, runScripts: 'outside-only',

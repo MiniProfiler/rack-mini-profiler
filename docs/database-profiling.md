@@ -45,7 +45,7 @@ Click the hidden SQL count to reveal other trivial steps, the summary SQL count 
 
 ## Round trips and PostgreSQL timing
 
-The popup and the first line of the agent report distinguish **logical round trips** from SQL and Redis command counts. Each trip represents a client exchange. Uncached SQL normally counts as one trip; cache hits and known local SQLite calls count as zero. For local calls or additional statements in a batch, use `Rack::MiniProfiler.record_sql(sql, ms, round_trips: 0)`.
+The first line of the agent report distinguishes **logical round trips** from SQL and Redis command counts. The popup only shows round trips when they differ from the count. Each trip represents a client exchange. Uncached SQL normally counts as one trip; cache hits and known local SQLite calls count as zero. For local calls or additional statements in a batch, use `Rack::MiniProfiler.record_sql(sql, ms, round_trips: 0)`.
 
 The direct `pg` patch includes asynchronous waits in `PG::Connection` result readers and `PG::Connection#block`, but not in application code or `PG::Result#stream_each*`.
 

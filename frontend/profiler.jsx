@@ -1,5 +1,5 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { formatDuration } from './format.js';
+import { elideMiddle, formatDuration } from './format.js';
 import { Queries } from './queries.jsx';
 import { TimingDetails } from './timings.jsx';
 
@@ -50,18 +50,68 @@ function Badge({ page, active, onClick, compact, showCounts, showRedis }) {
       class={`profiler-button ${variant}${active ? ' profiler-button-active' : ''}`}>
       <Warning repeated={repeated} duplicate={page.has_duplicate_sql_timings} />
       <Duration time={page.duration_milliseconds} />
-      {!compact && <span class="profiler-name">{name}</span>}
+      {!compact && <span class="profiler-name">{elideMiddle(name)}</span>}
       {!compact && showCounts && <Counts sql={sql} redis={showRedis ? redis : null} />}
     </button>
   );
 }
 
-function Popup({ page, options, selection, onShowQueries, onCloseQueries }) {
+const viewportMargin = 4;
+const arrowSize = 10;
+
+// The popup is positioned against the fixed container rather than inside the
+// scrolling list, so line it up with its row by hand and keep it on screen.
+function usePlacement(popup, arrow) {
+  useLayoutEffect(() => {
+    const element = popup.current;
+    const results = element.closest('.profiler-results');
+    const row = element.parentElement.querySelector('.profiler-button');
+    if (!results || !row) return;
+    const list = results.querySelector('.profiler-list');
+
+    function place() {
+      element.style.top = element.style.bottom = '';
+      arrow.current.style.display = 'none';
+      // Narrow viewports pin the popup to the screen edges instead.
+      if (getComputedStyle(element).position === 'fixed') return;
+      const box = results.getBoundingClientRect();
+      const target = row.getBoundingClientRect();
+      const rowTop = target.top - box.top;
+      const height = element.offsetHeight;
+      const top = Math.max(viewportMargin - box.top,
+        Math.min(rowTop, window.innerHeight - box.top - height - viewportMargin));
+      element.style.top = `${top}px`;
+      element.style.bottom = 'auto';
+      const arrowTop = rowTop + (target.height - arrowSize) / 2;
+      if (arrowTop >= top + viewportMargin && arrowTop + arrowSize <= top + height - viewportMargin) {
+        arrow.current.style.top = `${arrowTop}px`;
+        arrow.current.style.display = '';
+      }
+    }
+
+    place();
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null;
+    observer?.observe(element);
+    list?.addEventListener('scroll', place, { passive: true });
+    window.addEventListener('resize', place);
+    return () => {
+      observer?.disconnect();
+      list?.removeEventListener('scroll', place);
+      window.removeEventListener('resize', place);
+    };
+  }, [popup, arrow]);
+}
+
+function Popup({ page, options, selection, onShowQueries, onCloseQueries, onClose }) {
+  const popup = useRef(null);
+  const arrow = useRef(null);
+  usePlacement(popup, arrow);
   return (
     <>
-      <div class="profiler-popup">
-        <TimingDetails page={page} options={options} onShowQueries={onShowQueries} />
+      <div class="profiler-popup" ref={popup} role="dialog" aria-label={`Profile for ${page.name || 'request'}`}>
+        <TimingDetails page={page} options={options} onShowQueries={onShowQueries} onClose={onClose} />
       </div>
+      <span class="profiler-popup-arrow" ref={arrow} aria-hidden="true" />
       {page.has_sql_timings && selection && (
         <Queries page={page} selection={selection} onClose={onCloseQueries} />
       )}
@@ -90,7 +140,7 @@ function Totals({ count, time, sql, redis, hasDuplicates, repeated, expanded, on
         title={title} aria-label={`${formatDuration(time)} ms total, ${title}`} onClick={onClick}>
         <Warning repeated={repeated} duplicate={hasDuplicates} />
         <Duration time={time} />
-        <span class="profiler-unit profiler-reqs">×{count}</span>
+        <span class="profiler-reqs">×{count}</span>
         <span class="profiler-chevron" aria-hidden="true" />
         {expanded && sql != null && <Counts sql={sql} redis={redis} />}
       </button>
@@ -103,6 +153,7 @@ const empty = { results: [], count: 0, time: 0, sql: 0, redis: 0, expanded: fals
 export function Profiler({ ref, container, options }) {
   const [{ results, count, time, sql, redis, expanded, active, selection }, setState] = useState(empty);
   const checkEvictedFocus = useRef(false);
+  const focusActive = useRef(false);
 
   const compact = options.collapseResults && !options.showControls;
   const stack = compact && count > 1;
@@ -181,6 +232,34 @@ export function Profiler({ ref, container, options }) {
   }, [results, container]);
 
   useLayoutEffect(() => {
+    if (!focusActive.current) return;
+    focusActive.current = false;
+    container.querySelector('.profiler-button-active')?.focus();
+  }, [active, container]);
+
+  // Arrow keys step through requests while one is open, unless the host page
+  // or a dialog control is using them.
+  useLayoutEffect(() => {
+    if (active === null || selection) return;
+    function move(event) {
+      const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+      if (!step || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (container.style.display === 'none') return;
+      const { target } = event;
+      const page = [document, document.body, document.documentElement].includes(target);
+      if (!page && !container.contains(target)) return;
+      if (target.closest?.('input, select, textarea, [contenteditable], dialog')) return;
+      event.preventDefault();
+      const next = results[results.findIndex(result => result.id === active) + step];
+      if (!next) return;
+      focusActive.current = container.contains(document.activeElement);
+      select(next.id);
+    }
+    document.addEventListener('keydown', move);
+    return () => document.removeEventListener('keydown', move);
+  }, [active, selection, results, container]);
+
+  useLayoutEffect(() => {
     if (!open) return;
     function dismiss(event) {
       if (container.style.display === 'none') return;
@@ -220,7 +299,7 @@ export function Profiler({ ref, container, options }) {
                 onClick={() => active === id ? closeDetails() : select(id)} />
               {active === id && (
                 <Popup page={page} options={options} selection={selection}
-                  onShowQueries={openQueries} onCloseQueries={closeQueries} />
+                  onShowQueries={openQueries} onCloseQueries={closeQueries} onClose={closeDetails} />
               )}
             </div>
           ))}

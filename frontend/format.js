@@ -2,11 +2,28 @@ export function formatDuration(duration) {
   return (duration || 0).toFixed(1);
 }
 
-export function renderDate(date, { utc = false } = {}) {
+// Offsets read more easily without a trailing ".0".
+export function formatOffset(duration) {
+  return formatDuration(duration).replace(/\.0$/, '');
+}
+
+// Keep both ends of long request names: the start identifies the route and
+// the end often holds the distinguishing query parameters.
+export function elideMiddle(text, max = 30, keep = 15) {
+  return text.length > max ? `${text.slice(0, keep)}…${text.slice(-keep)}` : text;
+}
+
+export function formatPercentage(duration, total) {
+  const value = total ? duration / total * 100 : 0;
+  return value > 0 && value < 0.5 ? '<1' : String(Math.round(value));
+}
+
+export function renderDate(date, { utc = false, timeOnly = false } = {}) {
   // Page#extra_json uses the /Date(1308024322065)/ wire format.
   if (typeof date !== 'string') return date;
   const start = new Date(parseInt(date.replace('/Date(', ''), 10));
-  return utc ? start.toUTCString() : start.toLocaleString();
+  if (utc) return start.toUTCString();
+  return timeOnly ? start.toLocaleTimeString() : start.toLocaleString();
 }
 
 export function timestampToRelative(timestamp) {
@@ -25,23 +42,4 @@ export function moreUrl(requestName) {
   const path = typeof requestName === 'string' && requestName.startsWith('/') && !requestName.startsWith('//') &&
     !/[\x00-\x1f\x7f-\x9f\\]/.test(requestName) ? requestName : '/';
   return `${path}${path.includes('?') ? '&' : '?'}pp=help`;
-}
-
-export function getClientTimings(clientTimings) {
-  const list = (clientTimings.timings || []).map(({ Name, Duration, Start }) => ({
-    name: Name,
-    duration: Duration,
-    start: Start,
-    isTrivial: Duration < 2 && Name !== 'Dom Complete' && Name !== 'Response',
-  }));
-  const firstPaint = window.performance?.getEntriesByName?.('first-paint')?.[0];
-  if (firstPaint) {
-    list.push({
-      isTrivial: false,
-      name: 'First Paint Time',
-      duration: firstPaint.duration,
-      start: firstPaint.startTime,
-    });
-  }
-  return list.sort((a, b) => a.start - b.start);
 }

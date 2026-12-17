@@ -72,7 +72,7 @@ Check how much time the queries actually take. Here all 51 calls together took o
 
 ## Explore a request
 
-The badge shows server time in milliseconds. If the page makes Fetch or XHR requests, click the total to expand the list, then choose a request. **Self** excludes child steps. Click **show time with children** to see the total for each step.
+The badge shows server time in milliseconds. If the page makes Fetch or XHR requests, click the total to expand the list, then choose a request. **Self** excludes child steps. Click **Show more** to add steps under the trivial threshold and a **Total** column that includes child steps. With a request open, use ↑ and ↓ to move between requests and Esc to close it.
 
 | Task | Shortcut |
 | --- | --- |
@@ -191,7 +191,7 @@ Rack::MiniProfiler.config.show_total_sql_count = true
 
 ### Session settings
 
-Open **more** to change profiling and SQL backtraces for future requests. Turn backtraces off to keep SQL timings without capturing stacks. **Normal** filters frames; **Full** keeps them all. Both respect `backtrace_threshold_ms`.
+Open **•••** (more options) to change profiling and SQL backtraces for future requests. Turn backtraces off to keep SQL timings without capturing stacks. **Normal** filters frames; **Full** keeps them all. Both respect `backtrace_threshold_ms`.
 
 Use `?pp=skip` for one request, `?pp=disable` for the session or `?pp=enable` to turn profiling back on. Session settings can't override `config.enabled = false`.
 

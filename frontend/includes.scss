@@ -1,9 +1,11 @@
-$anchorColor: #394fca;
-$buttonBorderColor: #d9dfea;
-$numberColor: #1c263b;
-$textColor: #344056;
-$mutedColor: #626e81;
-$subtle: #f5f7fb;
+$accentColor: #4f6b9a;
+$buttonBorderColor: #e3e6eb;
+$numberColor: #1f2530;
+$textColor: #3a4250;
+$mutedColor: #6b7383;
+$subtle: #f6f7f9;
+$selectedColor: #edf1f7;
+$underlineColor: #c5cad3;
 $normalFonts: system-ui, sans-serif;
 $codeFonts: ui-monospace, Consolas, monospace;
 $zindex: 2147483640; // near 32bit max 2147483647
@@ -44,21 +46,31 @@ $zindex: 2147483640; // near 32bit max 2147483647
   .profiler-action {
     all: unset;
     &:focus-visible {
-      outline: 2px solid $anchorColor;
+      outline: 2px solid $accentColor;
     }
   }
+  // One quiet link style that doesn't change once visited. Controls that
+  // already look like buttons opt out of the underline.
+  // :visited also outranks host page rules such as `a:visited { color: … }`.
   .profiler-action,
   a,
-  a:hover {
+  a:visited {
     cursor: pointer;
-    color: $anchorColor;
-  }
-  .profiler-action,
-  a {
-    text-decoration: none;
+    color: inherit;
+    text-decoration: underline;
+    text-decoration-color: $underlineColor;
+    text-underline-offset: 2px;
     &:hover {
-      text-decoration: underline;
+      color: $accentColor;
+      text-decoration-color: currentColor;
     }
+  }
+  .profiler-close,
+  .profiler-group,
+  .profiler-copy,
+  .profiler-toggle-frames,
+  .profiler-setting .profiler-action {
+    text-decoration: none;
   }
   .custom-fields-title {
     color: $textColor;
@@ -72,6 +84,15 @@ $zindex: 2147483640; // near 32bit max 2147483647
 // styles shared between popup view and full view
 .profiler-result {
   font-family: $normalFonts;
+
+  .profiler-visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
   font-variant-numeric: tabular-nums;
   line-height: 1.45;
 
@@ -83,14 +104,15 @@ $zindex: 2147483640; // near 32bit max 2147483647
     display: flex;
     align-items: baseline;
     gap: 8px;
-    padding: 8px 10px;
-    border-bottom: 1px solid $buttonBorderColor;
+    padding: 8px 10px 4px;
     white-space: nowrap;
 
     .profiler-name {
-      font-weight: 650;
+      font-size: 13px;
+      font-weight: 500;
       color: $numberColor;
     }
+    .profiler-overall-duration { color: $numberColor; }
     .profiler-name, .profiler-server-time {
       overflow: hidden;
       text-overflow: ellipsis;
@@ -124,8 +146,13 @@ $zindex: 2147483640; // near 32bit max 2147483647
     }
   }
 
+  // Durations and counts use monospace digits, like the badge always did, so
+  // columns line up and zeros stay distinct from the letter O.
   pre,
-  code {
+  code,
+  .profiler-number,
+  .profiler-overall-duration,
+  .profiler-timings .profiler-duration {
     font-family: $codeFonts;
   }
 
@@ -137,21 +164,18 @@ $zindex: 2147483640; // near 32bit max 2147483647
   .profiler-timings {
     width: 100%;
     th {
-      background-color: $subtle;
       color: $mutedColor;
       text-align: right;
-      font-weight: 550;
+      font-weight: 400;
       font-size: 11px;
       &:first-child { text-align: left; }
     }
     th,
     td {
-      padding: 3px 8px;
+      padding: 2px 8px;
       white-space: nowrap;
     }
-    tbody tr + tr {
-      border-top: 1px solid #eef1f6;
-    }
+    th { padding-top: 5px; }
     tbody tr:hover {
       background-color: $subtle;
     }
@@ -167,14 +191,154 @@ $zindex: 2147483640; // near 32bit max 2147483647
       align-items: baseline;
       max-width: 100%;
       gap: 4px;
-      font-weight: 600;
+      font-weight: 500;
       .profiler-label { color: $textColor; }
     }
     .profiler-member { background: $subtle; }
-    .profiler-queries-show {
-      font-weight: 600;
-      .profiler-unit { color: inherit; }
+    .time-from-start { color: $mutedColor; }
+    .profiler-count {
+      margin-right: 1px;
+      font-size: 11px;
+      color: $mutedColor;
     }
+    .profiler-sql-cell { padding: 0 2px; }
+    .profiler-queries-show {
+      display: block;
+      box-sizing: border-box;
+      width: 100%;
+      padding: 2px 6px;
+      border-radius: 4px;
+      text-align: right;
+      text-decoration: none;
+      .profiler-count {
+        text-decoration: underline;
+        text-decoration-color: $underlineColor;
+        text-underline-offset: 2px;
+      }
+      &:hover {
+        color: $numberColor;
+        background: $selectedColor;
+        .profiler-count { color: $accentColor; text-decoration-color: currentColor; }
+      }
+    }
+  }
+
+  // Take the width the timings table gives us rather than widening the popup;
+  // the milestones and lists below reflow to fit.
+  .profiler-client-timings {
+    contain: inline-size;
+    padding: 7px 10px 8px;
+    border-top: 1px solid $buttonBorderColor;
+  }
+  .profiler-client-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .profiler-client-total {
+    margin-left: auto;
+    color: $mutedColor;
+    .profiler-number { font-weight: 500; }
+  }
+  .profiler-client-track {
+    position: relative;
+    display: flex;
+    height: 8px;
+    overflow: hidden;
+    border-radius: 4px;
+    background: $subtle;
+  }
+  .profiler-client-segment { min-width: 1px; }
+  // Milestones stay visible on the bar even when their labels wrap below.
+  .profiler-client-mark {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    margin-left: -1px;
+    background: #fff;
+  }
+  .profiler-phase-network { background: #c9d3e4; }
+  .profiler-phase-server { background: #8ea2c4; }
+  .profiler-phase-parsing { background: #b7c6a6; }
+  .profiler-phase-scripts { background: #d9c9a3; }
+  .profiler-phase-load { background: #c7b3cf; }
+  .profiler-phase-probe { background: $mutedColor; }
+
+  .profiler-client-milestones {
+    position: relative;
+    height: 34px;
+    margin-top: 2px;
+    white-space: nowrap;
+  }
+  .profiler-client-milestone {
+    position: absolute;
+    top: 0;
+    left: var(--at);
+    transform: translateX(-50%);
+    text-align: center;
+    &::before {
+      content: "";
+      display: block;
+      width: 1px;
+      height: 5px;
+      margin: 0 auto 2px;
+      background: $underlineColor;
+    }
+    &[data-align="start"] { transform: none; text-align: left; &::before { margin-left: 0; } }
+    &[data-align="end"] { transform: translateX(-100%); text-align: right; &::before { margin-right: 0; } }
+    .profiler-number { display: block; font-size: 11px; color: $mutedColor; }
+  }
+  .profiler-client-milestones.profiler-client-flow {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    height: auto;
+    margin-top: 6px;
+    white-space: normal;
+    .profiler-client-milestone {
+      position: static;
+      transform: none;
+      &::before { display: none; }
+      .profiler-number { display: inline; }
+    }
+  }
+
+  .profiler-client-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+    margin-top: 4px;
+    font-size: 11px;
+    color: $mutedColor;
+  }
+  .profiler-client-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 5px;
+    border-radius: 2px;
+  }
+
+  .profiler-client-events {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 8px 24px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed $buttonBorderColor;
+    .profiler-client-head + & { margin-top: 0; padding-top: 0; border-top: 0; }
+    dl { margin: 2px 0 0; }
+    .profiler-client-event {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 1px 0;
+    }
+    dt, dd { margin: 0; }
+    dd { white-space: nowrap; text-align: right; }
+    .profiler-client-dot { border-radius: 50%; }
   }
 
   .profiler-timings-summary,
@@ -182,8 +346,8 @@ $zindex: 2147483640; // near 32bit max 2147483647
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 4px 14px;
-    padding: 7px 10px;
+    gap: 4px 12px;
+    padding: 6px 10px;
     border-top: 1px solid $buttonBorderColor;
   }
   .profiler-action.profiler-n-plus-one {
@@ -194,19 +358,50 @@ $zindex: 2147483640; // near 32bit max 2147483647
     background: #fff5df;
     color: #894100;
     overflow-wrap: anywhere;
+    text-decoration: none;
+    &:hover { color: #894100; text-decoration: underline; }
+    strong { font-weight: 500; }
   }
   .profiler-timings-summary {
+    gap: 4px 16px;
+    padding-top: 0;
     border-top: 0;
+    border-bottom: 1px solid $buttonBorderColor;
     color: $mutedColor;
-    .profiler-all-sql { font-weight: 600; }
     strong {
-      font-weight: 600;
+      font-weight: 500;
       color: $numberColor;
     }
   }
   .profiler-actions {
     font-size: 12px;
-    > a:first-of-type { margin-left: auto; }
+    color: $mutedColor;
+    .profiler-toggle-details {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      .profiler-chevron {
+        width: 5px;
+        height: 5px;
+        border-right: 1.5px solid currentColor;
+        border-bottom: 1.5px solid currentColor;
+        transform: translateY(-1px) rotate(45deg);
+      }
+      &[aria-expanded="true"] .profiler-chevron { transform: translateY(1px) rotate(225deg); }
+    }
+    .profiler-more-actions {
+      padding: 0 4px;
+      border-radius: 4px;
+      letter-spacing: 1px;
+      text-decoration: none;
+      &:hover { background: $subtle; color: $numberColor; }
+    }
+  }
+  .profiler-actions-end {
+    display: flex;
+    flex-wrap: wrap;
+    gap: inherit;
+    margin-left: auto;
   }
 
   .profiler-close {
@@ -214,8 +409,8 @@ $zindex: 2147483640; // near 32bit max 2147483647
     font-size: 18px;
     font-weight: normal;
     line-height: 26px;
-    color: $textColor;
-    &:hover { background: $subtle; text-decoration: none; }
+    color: $mutedColor;
+    &:hover { background: $subtle; color: $numberColor; }
   }
 
   .profiler-more {
@@ -241,7 +436,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
       min-width: min(380px, 90vw);
       max-width: min(1100px, 94vw);
     }
-    strong { color: $numberColor; font-weight: 600; }
+    strong { color: $numberColor; font-weight: 500; }
     .profiler-more-header, .profiler-setting {
       display: flex;
       align-items: center;
@@ -278,14 +473,24 @@ $zindex: 2147483640; // near 32bit max 2147483647
       }
       .profiler-action[aria-pressed="true"], .profiler-run {
         color: #fff;
-        background: $anchorColor;
-        border-color: $anchorColor;
+        background: $accentColor;
+        border-color: $accentColor;
       }
       .profiler-run:hover { background: $numberColor; }
       .profiler-action[aria-disabled="true"] { cursor: wait; opacity: 0.7; }
       select { flex: 1; }
     }
     .profiler-more-note { color: $mutedColor; margin-bottom: 12px; }
+    .profiler-more-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 14px;
+      &:not(:first-child) {
+        margin-top: 12px;
+        padding-top: 12px;
+        border-top: 1px solid $buttonBorderColor;
+      }
+    }
     .profiler-trace-hint { min-height: 2.9em; }
     .profiler-reports { border-top: 1px solid $buttonBorderColor; padding-top: 12px; }
     code, pre { font-family: $codeFonts; overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -293,7 +498,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
     pre, .profiler-command-list { padding: 14px; max-height: 70vh; overflow: auto; }
     .profiler-command-list {
       max-width: 440px;
-      code { margin: 12px 0 2px; color: $numberColor; font-weight: 600; }
+      code { margin: 12px 0 2px; color: $numberColor; font-weight: 500; }
     }
     iframe { width: min(1100px, 94vw); height: 75vh; border: 0; display: block; }
     [role="alert"] { color: #a12626; }
@@ -317,19 +522,73 @@ $zindex: 2147483640; // near 32bit max 2147483647
       div.query { content-visibility: visible; }
     }
 
+    // One small toolbar per query, shown while the row is hovered or focused
+    // so it doesn't repeat down the whole list.
+    div.query { position: relative; }
     .profiler-copy-actions {
+      position: absolute;
+      top: 0;
+      right: 0;
+      z-index: 1;
       display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-      &:not(:empty) { margin-bottom: 7px; }
-    }
-    .profiler-copy {
-      border: 1px solid $buttonBorderColor;
       background: #fff;
-      border-radius: 5px;
-      padding: 2px 7px;
-      font-size: 12px;
-      &:hover { background: $subtle; }
+      border: 1px solid $buttonBorderColor;
+      border-radius: 6px;
+      box-shadow: 0 1px 4px #1a22301a;
+      opacity: 0;
+      transform: translateY(-3px);
+      // Hide straight away; show only once the pointer settles (below).
+      transition: opacity 0.1s ease, transform 0.1s ease;
+      .profiler-copy {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border: 0;
+        border-radius: 0;
+        background: none;
+        font-size: 11px;
+        line-height: 16px;
+        color: $mutedColor;
+        & + .profiler-copy { border-left: 1px solid $buttonBorderColor; }
+        &:hover { color: $numberColor; background: $subtle; }
+        &[data-status="Copied"] { color: #1d6b37; }
+        &:focus-visible { outline-offset: -2px; }
+      }
+      svg {
+        width: 12px;
+        height: 12px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.5;
+      }
+    }
+    // The delay keeps rows that merely pass under the pointer while
+    // scrolling from flashing their toolbar.
+    tr:hover .profiler-copy-actions {
+      opacity: 1;
+      transform: none;
+      transition: opacity 0.18s ease 0.35s, transform 0.18s ease 0.35s;
+    }
+    tr .profiler-copy-actions:hover,
+    tr .profiler-copy-actions:focus-within {
+      opacity: 1;
+      transform: none;
+      transition-delay: 0s;
+    }
+    // Without hover the toolbar is always shown, so let the SQL wrap around
+    // it rather than hide under it.
+    @media (hover: none) {
+      .profiler-copy-actions {
+        position: static;
+        float: right;
+        margin: 0 0 4px 8px;
+        opacity: 1;
+        transform: none;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .profiler-copy-actions { transform: none; }
     }
     .profiler-stack-trace {
       // Preserve the final newline when selecting the trace in Chromium.
@@ -343,7 +602,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
     .profiler-toggle-frames {
       margin-top: 2px;
       color: $mutedColor;
-      &:hover { color: $anchorColor; }
+      &:hover { color: $accentColor; }
       &::before {
         content: '';
         display: inline-block;
@@ -366,7 +625,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
     }
 
     // Keep a marker after the initial flash, including with reduced motion.
-    .profiler-query-highlight > td:first-child { box-shadow: inset 3px 0 $anchorColor; }
+    .profiler-query-highlight > td:first-child { box-shadow: inset 3px 0 $accentColor; }
     @media (prefers-reduced-motion: no-preference) {
       .profiler-query-highlight > td:first-child {
         animation: profiler-query-marker 650ms ease-out;
@@ -405,7 +664,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
     th {
       background-color: $subtle;
       border-bottom: 1px solid $buttonBorderColor;
-      font-weight: 600;
+      font-weight: 500;
       padding: 8px 12px;
       white-space: nowrap;
     }
@@ -420,6 +679,15 @@ $zindex: 2147483640; // near 32bit max 2147483647
       display: block;
       text-align: right;
       margin-bottom: 5px;
+    }
+
+    // Auto table layout would squeeze this column down to the min-content of
+    // `overflow-wrap: anywhere` text, so long step names broke every few letters.
+    // Tables treat widths that mix lengths and percentages as auto, hence vw.
+    th:first-child,
+    td.profiler-info {
+      width: clamp(120px, 20vw, 280px);
+      overflow-wrap: break-word;
     }
 
     .profiler-gap-info,
@@ -502,41 +770,61 @@ $zindex: 2147483640; // near 32bit max 2147483647
     box-sizing: border-box;
 
     &:focus-visible {
-      outline: 2px solid $anchorColor;
+      outline: 2px solid $accentColor;
       outline-offset: -2px;
     }
   }
 
+  // A notch on the popup edge points at the selected row.
+  .profiler-popup-arrow {
+    position: absolute;
+    z-index: $zindex + 2;
+    width: 10px;
+    height: 10px;
+    box-sizing: border-box;
+    background: #fff;
+    border: 0 solid $buttonBorderColor;
+    transform: rotate(45deg);
+  }
+
   &.profiler-left {
-    .profiler-popup { left: calc(100% + 4px); }
+    .profiler-popup { left: calc(100% + 8px); }
+    .profiler-popup-arrow { left: calc(100% + 3px); border-bottom-width: 1px; border-left-width: 1px; }
     .profiler-button {
       text-align: left;
     }
   }
 
   &.profiler-right {
-    .profiler-popup { right: calc(100% + 4px); }
+    .profiler-popup { right: calc(100% + 8px); }
+    .profiler-popup-arrow { right: calc(100% + 3px); border-top-width: 1px; border-right-width: 1px; }
     .profiler-button {
       text-align: right;
     }
   }
 
   .profiler-button {
+    position: relative;
     display: flex;
     width: 100%;
     max-width: 100vw;
     white-space: nowrap;
-    font-weight: 650;
-    align-items: center;
-    gap: 6px;
+    font-weight: 500;
+    align-items: baseline;
+    gap: 8px;
 
-    .profiler-unit, .profiler-name { font-weight: 450; }
+    .profiler-unit, .profiler-reqs { font-family: $codeFonts; }
+    .profiler-unit { font-size: 10px; font-weight: 400; }
+    .profiler-name, .profiler-reqs {
+      color: $mutedColor;
+      font-weight: 400;
+    }
     .profiler-name {
       flex: 1;
       text-align: left;
       overflow: hidden;
       text-overflow: ellipsis;
-      max-width: 150px;
+      max-width: 220px;
     }
     .profiler-sql-count, .profiler-redis-count {
       text-align: right;
@@ -547,13 +835,14 @@ $zindex: 2147483640; // near 32bit max 2147483647
     .profiler-redis-count { min-width: 52px; }
   }
 
-  .profiler-request {
-    position: relative;
+  // Totals and requests share one layout: warnings sit in the left gutter,
+  // clear of the selection bar, so durations line up across rows.
+  .profiler-button {
     .profiler-duration-milliseconds {
-      min-width: 56px;
+      min-width: 60px;
       text-align: right;
     }
-    .profiler-nuclear { position: absolute; left: 2px; }
+    .profiler-nuclear { position: absolute; left: 5px; }
   }
 
   &.profiler-top {
@@ -627,28 +916,22 @@ $zindex: 2147483640; // near 32bit max 2147483647
     z-index: $zindex;
     border-bottom: 1px solid $buttonBorderColor;
     background-color: #fff;
-    padding: 2px 7px;
+    padding: 3px 10px 3px 12px;
     text-align: right;
     cursor: pointer;
 
     &:hover { background-color: $subtle; }
     &.profiler-button-active {
-      background-color: $numberColor;
+      background-color: $selectedColor;
+      box-shadow: inset 3px 0 $accentColor;
 
-      .profiler-number,
-      .profiler-nuclear,
-      .profiler-name {
-        color: #fff;
-      }
-      .profiler-unit {
-        color: #fff;
-        font-weight: normal;
-      }
+      .profiler-name { color: $numberColor; }
     }
   }
 
   .profiler-totals {
     .profiler-chevron {
+      align-self: center;
       width: 5px;
       height: 5px;
       border-right: 1.5px solid $mutedColor;
@@ -694,14 +977,14 @@ $zindex: 2147483640; // near 32bit max 2147483647
     position: absolute;
     background-color: #fff;
     border: 1px solid $buttonBorderColor;
-    border-radius: 9px;
-    box-shadow: 0 4px 22px #14233f26, 0 1px 4px #14233f12;
+    border-radius: 8px;
+    box-shadow: 0 6px 24px #1a223014, 0 1px 3px #1a22300f;
     text-align: left;
     overflow: auto;
     overscroll-behavior: contain;
-    max-width: min(800px, 100vw - 100% - 9px);
-    max-height: calc(100vh - 7px);
-    max-height: calc(100dvh - 7px);
+    max-width: min(800px, 100vw - 100% - 13px);
+    max-height: calc(100vh - 8px);
+    max-height: calc(100dvh - 8px);
 
     .profiler-label { max-width: 275px; }
     .profiler-actions { position: sticky; bottom: 0; background: #fff; }
@@ -710,7 +993,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
       top: 0;
       background: #fff;
       align-items: center;
-      padding-block: 4px;
+      padding-block: 4px 2px;
     }
   }
 
@@ -726,6 +1009,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
       max-height: calc(100dvh - 34px);
     }
     .profiler-popup .profiler-label { max-width: min(275px, 42vw); }
+    .profiler-popup-arrow { display: none; }
     .profiler-actions { gap: 4px 10px; }
     &.profiler-top .profiler-popup { top: 29px; }
     &.profiler-bottom .profiler-popup { bottom: 29px; }
@@ -739,7 +1023,6 @@ $zindex: 2147483640; // near 32bit max 2147483647
     .profiler-popup .profiler-server-time { max-width: 35%; }
     .profiler-queries {
       th, td { padding: 7px; }
-      .profiler-copy { padding-inline: 5px; }
     }
   }
 
@@ -805,6 +1088,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
     .profiler-popup {
       .profiler-info {
         font-size: 20px;
+        .profiler-name { font-size: inherit; }
         .profiler-server-time { font-size: 14px; }
       }
 
@@ -857,8 +1141,8 @@ $zindex: 2147483640; // near 32bit max 2147483647
 }
 
 @keyframes profiler-query-marker {
-  0%, 20% { box-shadow: inset 6px 0 $anchorColor; }
-  100% { box-shadow: inset 3px 0 $anchorColor; }
+  0%, 20% { box-shadow: inset 6px 0 $accentColor; }
+  100% { box-shadow: inset 3px 0 $accentColor; }
 }
 
 .mp-snapshots {
@@ -901,9 +1185,9 @@ $zindex: 2147483640; // near 32bit max 2147483647
     font: inherit;
   }
   input { flex: 1; min-width: 0; }
-  button { background: $anchorColor; color: white; border-color: $anchorColor; cursor: pointer; }
+  button { background: $accentColor; color: white; border-color: $accentColor; cursor: pointer; }
   button:hover { background: $numberColor; }
-  a { color: $anchorColor; text-decoration: none; }
+  a { color: $accentColor; text-decoration: none; }
   a:hover { text-decoration: underline; }
   p { color: $mutedColor; overflow-wrap: anywhere; }
 

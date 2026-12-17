@@ -46,13 +46,13 @@ Open `/rack-mini-profiler/requests` for a standalone badge. Use the same identit
 
 ## Single-page navigation
 
-Before starting requests for the next route, reset the badge and totals:
+When the app navigates to another route, reset the badge and totals:
 
 ```js
 window.MiniProfiler?.pageTransition();
 ```
 
-Results already downloading can still appear. To discard them too, pass `{ cancelPending: true }`. For Turbo Drive, set `Rack::MiniProfiler.config.enable_hotwire_turbo_drive_support = true`.
+Requests still in flight, and results already downloading, still appear, so you can call this after the new route has loaded its data. To discard them too, pass `{ cancelPending: true }` before starting the next route's requests. For Turbo Drive, set `Rack::MiniProfiler.config.enable_hotwire_turbo_drive_support = true`.
 
 If the app shell doesn't pass through the middleware, prefer the standalone viewer. To embed the badge for same-origin API calls, use the [current script template](../lib/html/profile_handler.js) as a reference. Here's a minimal ERB example for a trusted development shell, using the default resource path:
 

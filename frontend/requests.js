@@ -121,9 +121,10 @@ export function createRequests(options, fetchedIds, signal, onResult, onPrefetch
     drain();
   }
 
-  // Only the first ID belongs to this request. A late response from an old
-  // route still needs to mark it viewed, or Rack will send it again. Don't
-  // consume the new route's probes or display the old timing in its badge.
+  // Only the first ID belongs to this request. A response that outlives a
+  // cancelling transition still needs to mark it viewed, or Rack will send it
+  // again. Don't consume the new route's probes or display the old timing in
+  // its badge.
   function observeResponse() {
     const route = generation;
     const startedAt = Date.now();
@@ -152,15 +153,15 @@ export function createRequests(options, fetchedIds, signal, onResult, onPrefetch
   }
 
   function transition(cancelPending, except = []) {
-    generation++;
     if (!started || cancelPending) {
       for (const id of queue.keys()) {
         if (!except.includes(id)) queue.delete(id);
       }
     }
-    // A host SPA may signal a transition after its new route's data has
-    // arrived. Keep those result downloads unless explicitly resetting.
+    // A host SPA may signal a transition after its new route's requests have
+    // started or even finished. Keep showing them unless explicitly resetting.
     if (!cancelPending) return;
+    generation++;
     // Clear queued work before aborting so synchronous loadend handlers do not
     // start discarded IDs from the old route.
     for (const [id, request] of [...pending]) {

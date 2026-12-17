@@ -16,7 +16,7 @@ See the [CHANGELOG](../CHANGELOG.md) for the full list. Before deploying:
 During a rolling deploy, a worker running 5.x may not be able to read a profile written by a new worker, or vice versa. Coordinate the switch across workers sharing a store. Check the following once they're on the same version:
 
 1. Visit an authorized page, reload it and confirm the badge opens. Check that a page which queries the database shows SQL.
-2. Follow **share** and check that the saved result opens, including when another worker serves it.
+2. Open **•••** (more options), follow **Share** and check that the saved result opens, including when another worker serves it.
 3. Confirm an unauthorized browser can't open that link. Test again after logout in the original browser to verify [per-request access checks](production.md#check-access-on-every-request).
 4. If you transport snapshots, check that a [sample from an eligible request](snapshots.md#why-is-the-page-empty) reaches the collector.
 

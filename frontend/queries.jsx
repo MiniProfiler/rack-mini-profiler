@@ -12,7 +12,16 @@ const keywords = new Set(`
 // Match comments and quoted text before looking for numbers and keywords.
 const tokens = /--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*'|"(?:""|[^"])*"|`[^`]*`|\b\d+(?:\.\d+)?\b|\b\w+\b/g;
 
-export function CopyButton({ label, target, text, reveal }) {
+const copyIcon = (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="5" y="5" width="9" height="9" rx="1.5" />
+    <path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" />
+  </svg>
+);
+const doneIcon = <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7" /></svg>;
+
+// `compact` renders an icon and a bare label for the per-query hover toolbar.
+export function CopyButton({ label, target, text, reveal, compact = false }) {
   const [status, setStatus] = useState('');
   useEffect(() => {
     if (!status) return;
@@ -48,11 +57,26 @@ export function CopyButton({ label, target, text, reveal }) {
     }
   }, [status]);
 
+  if (!compact) {
+    return (
+      <button type="button" class="profiler-action profiler-copy" aria-live="polite" onClick={copy}>
+        {status || `Copy ${label}`}
+      </button>
+    );
+  }
   return (
-    <button type="button" class="profiler-action profiler-copy" aria-live="polite" onClick={copy}>
-      {status || `Copy ${label}`}
+    <button type="button" class="profiler-action profiler-copy" aria-live="polite" title={`Copy ${label}`}
+      data-status={status || undefined} onClick={copy}>
+      {status === 'Copied' ? doneIcon : copyIcon}
+      {status || <><span class="profiler-visually-hidden">Copy </span>{label}</>}
     </button>
   );
+}
+
+// Long step names are usually paths; prefer wrapping them at a separator.
+function breakAfterSlashes(name) {
+  if (!name?.includes('/')) return name;
+  return name.split('/').flatMap((part, i) => (i ? ['/', <wbr />, part] : [part]));
 }
 
 const INITIAL_ROWS = 60;
@@ -179,7 +203,7 @@ function QueryRow({ query, deferHighlight, observeHighlight }) {
   return (
     <tr class={query.row_class} data-timing-id={query.parent_timing_id} data-query-key={query.query_key}>
       <td class="profiler-info">
-        <div>{query.parent_timing_name}</div>
+        <div>{breakAfterSlashes(query.parent_timing_name)}</div>
         <div class="profiler-number">
           <span class="profiler-unit">T+</span>{formatDuration(query.start_milliseconds)} <span class="profiler-unit">ms</span>
         </div>
@@ -198,12 +222,14 @@ function QueryRow({ query, deferHighlight, observeHighlight }) {
       </td>
       <td>
         <div class="query">
-          <div class="profiler-copy-actions">
-            {command && <CopyButton label="SQL" target={sql} text={command} />}
-            {backtrace && (
-              <CopyButton label="backtrace" target={trace} text={backtrace} reveal={() => setExpanded(true)} />
-            )}
-          </div>
+          {(command || backtrace) && (
+            <div class="profiler-copy-actions">
+              {command && <CopyButton compact label="SQL" target={sql} text={command} />}
+              {backtrace && (
+                <CopyButton compact label="Backtrace" target={trace} text={backtrace} reveal={() => setExpanded(true)} />
+              )}
+            </div>
+          )}
           {query.cached && <span class="cached"> [CACHE] </span>}
           {command ? (
             <pre class="prettyprint lang-sql">

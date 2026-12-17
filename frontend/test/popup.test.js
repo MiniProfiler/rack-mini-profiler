@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bundle, loadProfiler } from './helpers.js';
+import { bundle, dialogSupport, loadProfiler } from './helpers.js';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const page = id => ({
@@ -95,8 +95,8 @@ test('sends Rack form data, deduplicates ids, and aggregates completed traces be
   assert.equal(find('.profiler-request .profiler-redis-count').textContent, '3 Redis');
   find('.profiler-request').click();
   await tick();
-  assert.match(find('.profiler-timings-summary').textContent, /3 Redis · 12.0%/);
-  assert.equal(find('.profiler-share-profiler-results').getAttribute('href'), 'https://example.test/app/profiles/results?id=a');
+  assert.match(find('.profiler-timings-summary').textContent, /3 Redis · 1\.5 ms · 12%/);
+  assert.equal(find('.profiler-share-profiler-results'), null);
   assert.equal(find('.profiler-show-flamegraph').getAttribute('href'), 'https://example.test/app/profiles/flamegraph?id=a');
   assert.equal(find('.profiler-more-actions').getAttribute('aria-haspopup'), 'dialog');
   find('.profiler-queries-show').click();
@@ -174,8 +174,9 @@ test('opens one popup at a time, dismisses SQL before its popup, and supports co
   find('.profiler-queries-show').click();
   await tick();
   assert.equal(find('.profiler-queries .kwd').textContent, 'SELECT');
-  assert.equal(find('.profiler-close[aria-label="Close SQL queries"]').textContent, '×');
-  find('.profiler-close').click();
+  const closeQueries = find('.profiler-close[aria-label="Close SQL queries"]');
+  assert.equal(closeQueries.textContent, '×');
+  closeQueries.click();
   await tick();
   assert.ok(find('.profiler-popup'));
   assert.equal(find('.profiler-queries-bg'), null);
@@ -207,17 +208,6 @@ test('opens one popup at a time, dismisses SQL before its popup, and supports co
 });
 
 // jsdom does not implement native modal dialogs or their focus restoration.
-function dialogSupport(window) {
-  window.HTMLDialogElement.prototype.showModal = function () {
-    this.trigger = window.document.activeElement;
-    this.open = true;
-    this.querySelector('button').focus();
-  };
-  window.HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-    this.trigger.focus();
-  };
-}
 
 const settings = {
   enabled: true, backtrace: 'normal', advanced: false, parameter: 'profile', scriptName: '/app',
@@ -575,7 +565,30 @@ test('shortcut honors stored visibility, modifier order and typing in host forms
   assert.equal(find('.profiler-results').style.display, 'none');
 });
 
-test('late Fetch and XHR responses from a previous SPA route cannot repopulate the badge', async t => {
+test('Fetch and XHR responses in flight during an SPA transition appear in the new badge', async t => {
+  let resolve;
+  const { window, posts, api } = await popup(t, {}, w => {
+    w.fetch = () => new Promise(done => { resolve = done; });
+  });
+  // Routers often load the next route's data before reporting the transition.
+  const fetch = window.fetch('/next-fetch');
+  const xhr = new window.XMLHttpRequest();
+  xhr.open('GET', '/next-xhr');
+  xhr.headers['X-MiniProfiler-Ids'] = 'next-xhr';
+  xhr.send();
+  api.pageTransition();
+  resolve(new Response('ok', { headers: { 'X-MiniProfiler-Ids': 'next-fetch' } }));
+  xhr.finish();
+  await fetch;
+  for (const post of posts) post.finish();
+  await tick();
+  assert.deepEqual(
+    [...window.document.querySelectorAll('.profiler-request .profiler-name')].map(el => el.textContent).sort(),
+    ['/next-fetch', '/next-xhr'],
+  );
+});
+
+test('late Fetch and XHR responses cannot repopulate the badge after cancelPending', async t => {
   let resolve;
   const { window, posts, api, find } = await popup(t, {}, w => {
     w.fetch = () => new Promise(done => { resolve = done; });
@@ -585,7 +598,7 @@ test('late Fetch and XHR responses from a previous SPA route cannot repopulate t
   xhr.open('GET', '/old-xhr');
   xhr.headers['X-MiniProfiler-Ids'] = 'old-xhr';
   xhr.send();
-  api.pageTransition();
+  api.pageTransition({ cancelPending: true });
   resolve(new Response('ok', { headers: { 'X-MiniProfiler-Ids': 'old-fetch' } }));
   xhr.finish();
   assert.equal(await (await fetch).text(), 'ok');
@@ -675,7 +688,9 @@ test('closing details returns to the stack, while an outside click collapses bot
   posts[0].finish();
   await tick();
   await click('.profiler-totals');
-  assert.equal(find('.profiler-popup > .profiler-info button'), null);
+  await click('.profiler-popup > .profiler-info .profiler-close');
+  assert.equal(find('.profiler-popup'), null);
+  await click('.profiler-button');
   await click('.profiler-button-active');
   posts[1].finish();
   await tick();
@@ -718,9 +733,9 @@ test('the Books popup accounts for hidden SQL and expands all 50 invocations wit
   assert.match(group.textContent, /books\/_book ×50/);
   const row = group.closest('tr');
   assert.equal(row.cells[1].textContent, '1.0');
-  assert.equal(row.cells[3].textContent, '+1.0');
-  assert.match(row.cells[4].textContent, /50 SQL/);
-  assert.equal(row.cells[5].textContent, '0.5');
+  assert.equal(row.cells[3].textContent, '+1');
+  assert.equal(row.cells[4].textContent, '!50 0.5');
+  assert.equal(row.cells.length, 5);
   assert.ok(row.querySelector('.profiler-alert'));
   assert.equal(find('.profiler-member'), null);
   await click('.profiler-group');
@@ -741,7 +756,7 @@ test('the Books popup accounts for hidden SQL and expands all 50 invocations wit
   await click('.profiler-hidden-sql');
   assert.equal(find('.profiler-hidden-sql'), null);
   assert.equal(find('.profiler-output').dataset.showTrivial, 'true');
-  assert.equal(document.activeElement, find('.profiler-toggle-trivial'));
+  assert.equal(document.activeElement, find('.profiler-toggle-details'));
   await click('.profiler-all-sql');
   assert.equal(document.querySelectorAll('.profiler-queries tr[data-timing-id]').length, 51);
   assert.equal(find('.profiler-query-highlight'), null);
@@ -777,7 +792,7 @@ test('Escape returns keyboard focus from SQL to details, then to the row and tot
   const total = await click('.profiler-totals');
   const first = await click('.profiler-request');
   const sql = await click('.profiler-queries-show');
-  assert.equal(document.activeElement, find('.profiler-close'));
+  assert.equal(document.activeElement, find('.profiler-close[aria-label="Close SQL queries"]'));
   find('.profiler-queries-bg').click();
   await tick();
   assert.equal(document.activeElement, sql);
@@ -789,6 +804,51 @@ test('Escape returns keyboard focus from SQL to details, then to the row and tot
   }
   assert.equal(find('.profiler-request'), null);
   assert.equal(total.getAttribute('aria-expanded'), 'false');
+});
+
+test('long request names keep both ends in the list, with the full name in the tooltip', async t => {
+  const { posts, window } = await popup(t, { ids: 'a,b', collapseResults: 'false' });
+  const name = '/t/417307/58.json?track_visit=true&forceLoad=true&nested_view=true';
+  posts[0].finish({ ...page('a'), name });
+  posts[1].finish({ ...page('b'), name: '/exactly-thirty-characters-xyz' });
+  await tick();
+  const [long, short] = window.document.querySelectorAll('.profiler-request');
+  assert.equal(long.querySelector('.profiler-name').textContent, '/t/417307/58.js\u2026ested_view=true');
+  assert.equal(long.title, name);
+  assert.equal(short.querySelector('.profiler-name').textContent, '/exactly-thirty-characters-xyz');
+});
+
+test('arrow keys move between open requests unless the host page is typing', async t => {
+  const { posts, find, click, key, window } = await popup(t, { ids: 'a,b,c', collapseResults: 'false' });
+  posts.forEach(request => request.finish());
+  await tick();
+  const name = () => find('.profiler-popup .profiler-name').title;
+  const first = await click('.profiler-request');
+  assert.ok(find('.profiler-popup-arrow'));
+  key('ArrowDown');
+  await tick();
+  assert.equal(name(), '/b');
+  assert.equal(window.document.activeElement, find('.profiler-button-active'));
+  assert.notEqual(window.document.activeElement, first);
+  key('ArrowDown');
+  key('ArrowDown');
+  await tick();
+  assert.equal(name(), '/c');
+  key('ArrowUp', { shiftKey: true });
+  await tick();
+  assert.equal(name(), '/c');
+
+  const input = window.document.body.appendChild(window.document.createElement('input'));
+  input.focus();
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  await tick();
+  assert.equal(name(), '/c');
+  key('ArrowUp');
+  await tick();
+  assert.equal(name(), '/b');
+  assert.equal(window.document.activeElement, input);
+  await click('.profiler-popup .profiler-close');
+  assert.equal(find('.profiler-popup'), null);
 });
 
 test('a second response preserves open details and keeps the total on the configured edge', async t => {
@@ -881,13 +941,13 @@ test('shows memory link next to flamegraph with mounted encoded URL only when ha
   assert.equal(memory.textContent, 'memory');
   assert.equal(memory.getAttribute('href'), 'https://example.test/app/profiles/memory?id=mem%2F1%3Fa%3Db%26c%2Bd');
   assert.equal(memory.getAttribute('target'), '_blank');
-  assert.equal(memory.nextElementSibling, find('.profiler-share-profiler-results'));
+  assert.equal(memory.nextElementSibling, find('.profiler-more-actions'));
 
   both.click();
   await tick();
   assert.equal(find('.profiler-show-flamegraph').nextElementSibling, find('.profiler-show-memory'));
   assert.equal(find('.profiler-show-memory').getAttribute('href'), 'https://example.test/app/profiles/memory?id=both');
-  for (const selector of ['.profiler-show-flamegraph', '.profiler-show-memory', '.profiler-share-profiler-results']) {
+  for (const selector of ['.profiler-show-flamegraph', '.profiler-show-memory']) {
     const link = find(selector);
     assert.equal(link.target, '_blank', selector);
     assert.equal(link.rel, 'noopener noreferrer', selector);
@@ -1054,8 +1114,8 @@ test('keeps requests, stylesheet and links local despite a foreign base and disa
   posts[0].finish({ ...page('a'), request_method: 'GET', request_path: '/a', name: '/a' });
   await tick();
   await click('.profiler-request');
-  assert.equal(find('.profiler-share-profiler-results').href, 'https://example.test/app/mp/results?id=a');
   await click('.profiler-more-actions');
+  assert.equal(find('dialog .profiler-share-profiler-results').href, 'https://example.test/app/mp/results?id=a');
   assert.equal(calls[0], 'https://example.test/app/mp/settings');
   // Invalid server mount (scriptName: null) disables GET replay rather than replaying at root.
   assert.equal(find('.profiler-run'), null);

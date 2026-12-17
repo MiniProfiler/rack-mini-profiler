@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bundle, loadProfiler } from './helpers.js';
+import { bundle, dialogSupport, loadProfiler } from './helpers.js';
 
 const markup = '<img src=x onerror=alert(1)>';
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -27,7 +27,7 @@ test('request start time uses the browser locale with UTC in the tooltip', async
   const time = document.querySelector('.profiler-server-time');
   const start = new Date(1700000000000);
   assert.equal(time.textContent, `web-1 on ${start.toLocaleString()}`);
-  assert.equal(time.title, start.toUTCString());
+  assert.equal(time.title, `web-1 on ${start.toUTCString()}`);
 });
 
 test('full results render names and custom fields as text, including entities and zero', async t => {
@@ -43,49 +43,72 @@ test('full results render names and custom fields as text, including entities an
   assert.equal(document.querySelector('img'), null);
   assert.equal(document.querySelector('.profiler-name').title, markup);
   assert.ok(document.querySelector('.profiler-server-time').textContent.includes(`${markup} R&amp;D`));
-  assert.deepEqual(texts(document, '.profiler-label'), [markup, markup, markup, markup, 'zero', '0', 'entity', 'R&amp;D']);
-  assert.ok(texts(document, '.profiler-timings th').includes(`${markup} (ms)`));
+  assert.deepEqual(texts(document, '.profiler-label'), [markup, markup, markup, 'zero', '0', 'entity', 'R&amp;D']);
+  // A probe without browser phases is listed straight away.
+  assert.deepEqual(texts(document, '.profiler-client-event dt'), [markup]);
+  assert.ok(texts(document, '.profiler-timings th').includes(markup));
   assert.ok(document.querySelector('.profiler-timings-summary').textContent.includes(markup));
 });
 
 const togglePage = makePage({
   has_trivial_timings: true, trivial_duration_threshold_milliseconds: 2,
   client_timings: { timings: [
-    { Name: 'Dns', Start: 1, Duration: 0 },
-    { Name: 'Response', Start: 5, Duration: 1 },
-    { Name: 'Dom Complete', Start: 20, Duration: -1 },
+    { Name: 'Navigation', Start: 0, Duration: 0 },
+    { Name: 'Domain Lookup', Start: 1, Duration: 0 },
+    { Name: 'Request', Start: 2, Duration: 0 },
+    { Name: 'Response', Start: 110, Duration: 1 },
+    { Name: 'domInteractive', Start: 132, Duration: -1 },
+    { Name: 'Dom Content Loaded Event', Start: 217, Duration: 0 },
+    { Name: 'Load Event', Start: 218, Duration: 1 },
+    { Name: 'domComplete', Start: 218, Duration: -1 },
   ] },
   root: { children: [{ id: 'tiny', name: 'tiny step', depth: 1, is_trivial: true, duration_milliseconds: 1 }] },
 });
 
-test('trivial server and client rows toggle together; child durations toggle separately', async t => {
+test('show more reveals trivial server rows, every client event and totals together', async t => {
   const { document } = await loadProfiler(t, { page: togglePage });
   const trivial = [...document.querySelectorAll('.profiler-trivial')];
-  const children = [...document.querySelectorAll('.profiler-duration-with-children')];
-  const trivialToggle = document.querySelector('.profiler-toggle-trivial');
-  const childrenToggle = document.querySelector('.profiler-toggle-duration-with-children');
-  assert.equal(trivial.length, 2);
-  assert.equal(children.length, 3);
+  const totals = [...document.querySelectorAll('.profiler-duration-with-children')];
+  const toggle = document.querySelector('.profiler-toggle-details');
+  assert.equal(trivial.length, 1);
+  assert.equal(totals.length, 3);
   assert.equal(trivial.some(visible), false);
-  assert.equal(children.some(visible), false);
-  assert.deepEqual(texts(document, '.profiler-client-timings tbody td:nth-child(2)'), ['0.0', '1.0', '']);
-  trivialToggle.click();
+  assert.equal(totals.some(visible), false);
+  assert.equal(document.querySelector('.profiler-client-events'), null);
+  assert.equal(toggle.textContent, 'Show 1 more');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+  toggle.click();
   await tick();
   assert.ok(trivial.every(visible));
-  assert.equal(trivialToggle.textContent, 'hide trivial');
-  assert.equal(children.some(visible), false);
-  childrenToggle.click();
-  await tick();
-  assert.ok(children.every(visible));
-  assert.equal(children[1].textContent, '50.0');
-  trivialToggle.click();
-  childrenToggle.click();
+  assert.ok(totals.every(visible));
+  assert.equal(totals[1].textContent, '50.0');
+  assert.deepEqual(texts(document, '.profiler-client-group > .profiler-unit'), ['Network', 'Document']);
+  assert.deepEqual(texts(document, '.profiler-client-event'), [
+    'Navigation start0', 'DNS lookup1', 'Request sent2', 'Response110 1.0 ms',
+    'DOM interactive132', 'DOM content loaded217', 'Load218 1.0 ms', 'DOM complete218',
+  ]);
+  assert.equal(toggle.textContent, 'Show less');
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  toggle.click();
   await tick();
   assert.equal(trivial.some(visible), false);
-  assert.equal(children.some(visible), false);
+  assert.equal(totals.some(visible), false);
+  assert.equal(document.querySelector('.profiler-client-events'), null);
 });
 
-test('round trips lead the timings without replacing query and Redis command totals', async t => {
+test('show more only appears when it would reveal rows or totals', async t => {
+  const flat = { has_trivial_timings: true, root: { duration_milliseconds: 20, duration_without_children_milliseconds: 20 } };
+  const { document } = await loadProfiler(t, { page: makePage(flat) });
+  assert.equal(document.querySelector('.profiler-toggle-details'), null);
+
+  const nested = makePage({ root: { children: [
+    { id: 'step', name: 'step', depth: 1, duration_milliseconds: 30, duration_without_children_milliseconds: 30 },
+  ] } });
+  const { document: other } = await loadProfiler(t, { page: nested });
+  assert.equal(other.querySelector('.profiler-toggle-details').textContent, 'Show more');
+});
+
+test('round trips appear only when they differ from query and Redis command totals', async t => {
   const stats = { redis: { count: 50, duration: 5, round_trips: 1 } };
   const page = makePage({
     sql_count: 51, db_round_trips: 2, has_sql_timings: true, duration_milliseconds_in_sql: 10,
@@ -94,9 +117,16 @@ test('round trips lead the timings without replacing query and Redis command tot
   });
   const { document } = await loadProfiler(t, { page });
   const summary = document.querySelector('.profiler-output').firstElementChild;
-  assert.deepEqual(texts(summary, 'strong'), ['2 DB round trips', '1 Redis round trip']);
-  assert.deepEqual(texts(summary, 'span'), ['2 DB round trips · 51 SQL · 20.0%', '1 Redis round trip · 50 commands · 10.0%']);
-  assert.ok(texts(document, '.profiler-timings tbody td').includes('50 Redis'));
+  assert.deepEqual(texts(summary, 'strong'), ['51', '50']);
+  assert.deepEqual(texts(summary, ':scope > span'), ['51 SQL · 2 round trips · 10.0 ms · 20%', '50 Redis · 1 round trip · 5.0 ms · 10%']);
+  assert.ok(texts(document, '.profiler-timings tbody td').includes('50 5.0'));
+
+  const unbatched = { redis: { count: 3, duration: 1, round_trips: 3 } };
+  const { document: other } = await loadProfiler(t, { page: makePage({
+    sql_count: 4, db_round_trips: 4, has_sql_timings: true, duration_milliseconds_in_sql: 1,
+    custom_timing_names: ['redis'], custom_timing_stats: unbatched,
+  }) });
+  assert.doesNotMatch(other.querySelector('.profiler-timings-summary').textContent, /round trip/);
 });
 
 test('omits zero and unknown round trips without hiding SQL or Redis totals', async t => {
@@ -130,10 +160,13 @@ test('a fast preloaded request never starts with an empty timings table', async 
   document.querySelector('.profiler-group').click();
   await tick();
   assert.equal(document.querySelectorAll('.profiler-member').length, 2);
-  document.querySelector('.profiler-toggle-trivial').click();
+  // Everything is already visible, so the toggle can only add totals.
+  const toggle = document.querySelector('.profiler-toggle-details');
+  assert.equal(toggle.textContent, 'Show more');
+  toggle.click();
   await tick();
-  assert.equal(document.querySelector('.profiler-member'), null);
-  assert.match(document.querySelector('.profiler-hidden-sql').textContent, /2 SQL hidden/);
+  assert.equal(document.querySelectorAll('.profiler-member').length, 2);
+  assert.ok(visible(document.querySelector('.profiler-duration-with-children')));
 });
 
 test('shared report warnings target matching queries across groups and reset on the SQL total', async t => {
@@ -158,12 +191,26 @@ test('shared report warnings target matching queries across groups and reset on 
   assert.equal(document.querySelector('.profiler-query-highlight'), null);
 });
 
-test('fast client events can be revealed even without trivial server steps', async t => {
+test('client timings summarize the load as phases and milestones before listing every event', async t => {
   const page = makePage({ client_timings: togglePage.client_timings });
   const { document } = await loadProfiler(t, { page });
-  document.querySelector('.profiler-toggle-trivial').click();
+  assert.equal(document.querySelector('.profiler-client-total').textContent, 'loaded in 219 ms');
+  const segments = [...document.querySelectorAll('.profiler-client-segment')];
+  assert.deepEqual(segments.map(segment => segment.className.split('phase-')[1]),
+    ['network', 'server', 'parsing', 'scripts', 'load']);
+  assert.match(segments[1].style.width, /^49\.31/);
+  assert.equal(document.querySelector('.profiler-client-track').getAttribute('aria-label'),
+    'Network 2 ms, Server 108 ms, Parsing 22 ms, Scripts and styles 85 ms, Load 2 ms');
+  // Load lands a millisecond after DOM ready, so they share a label.
+  assert.deepEqual(texts(document, '.profiler-client-milestone'), ['Response 110', 'DOM ready · Load 217 · 218']);
+  assert.deepEqual([...document.querySelectorAll('.profiler-client-milestone')].map(mark => mark.dataset.align),
+    ['center', 'end']);
+
+  const toggle = document.querySelector('.profiler-toggle-details');
+  assert.equal(toggle.textContent, 'Show more');
+  toggle.click();
   await tick();
-  assert.ok(visible(document.querySelector('.profiler-client-timings .profiler-trivial')));
+  assert.equal(document.querySelectorAll('.profiler-client-event').length, 8);
 });
 
 test('shared results honor the trivial query parameter and initial children setting', async t => {
@@ -216,16 +263,24 @@ test('renders SQL before a long backtrace and copies just the decoded SQL or cap
     formatted_command_string: 'SELECT * FROM users WHERE id &lt; ? AND name = &#39;&amp;lt;&#39;',
     parameters: [['id', 42]], stack_trace_snippet: trace, start_milliseconds: 1, duration_milliseconds: 2,
   };
-  const page = makePage({ has_sql_timings: true, root: { sql_timings: [query] } });
+  const page = makePage({
+    has_sql_timings: true, root: { name: 'Rendering: common/_discourse_stylesheet', sql_timings: [query] },
+  });
   const window = await loadProfiler(t, { page });
   const { document, navigator, Node } = window;
+  const step = document.querySelector('td.profiler-info div');
+  assert.equal(step.textContent, 'Rendering: common/_discourse_stylesheet');
+  assert.equal(step.querySelectorAll('wbr').length, 1);
   assert.equal(
     document.querySelector('.query code').compareDocumentPosition(document.querySelector('.query .profiler-stack-trace')),
     Node.DOCUMENT_POSITION_FOLLOWING,
   );
   const copied = [];
   navigator.clipboard = { writeText: async text => copied.push(text) };
-  const [sql, backtrace] = document.querySelectorAll('.profiler-copy');
+  const [sql, backtrace] = document.querySelectorAll('.profiler-copy-actions .profiler-copy');
+  // The hover toolbar shows short labels but keeps descriptive names.
+  assert.deepEqual([sql.textContent, backtrace.textContent], ['Copy SQL', 'Copy Backtrace']);
+  assert.equal(document.querySelector('div.query').firstElementChild.className, 'profiler-copy-actions');
   sql.click();
   backtrace.click();
   await tick();
@@ -280,23 +335,36 @@ test('shared frames expand independently and copying a folded trace includes eve
   assert.equal(window.getSelection().toString(), traces[1]);
 });
 
+// Rarely used links sit in the more dialog rather than the popup footer.
+async function openMore(t, page, settings) {
+  const { document } = await loadProfiler(t, { page, settings, setup(window) {
+    dialogSupport(window);
+    window.fetch = async () => new Response('{}', { status: 500 });
+  } });
+  assert.equal(document.querySelector('.profiler-share-profiler-results'), null);
+  document.querySelector('.profiler-more-actions').click();
+  await tick();
+  return document.querySelector('dialog[open] .profiler-more-links');
+}
+
 test('the snapshots link respects storage support and defaults to visible for older scripts', async t => {
   for (const settings of [{}, { snapshotsSupported: 'true' }, { snapshotsSupported: 'false' }]) {
-    const { document } = await loadProfiler(t, { page: makePage(), settings });
-    const link = document.querySelector('.profiler-snapshots-page-link');
+    const links = await openMore(t, makePage(), settings);
+    const link = links.querySelector('.profiler-snapshots-page-link');
     assert.equal(!!link, settings.snapshotsSupported !== 'false');
-    assert.ok(document.querySelector('.profiler-share-profiler-results'));
+    assert.equal(links.querySelector('.profiler-share-profiler-results').getAttribute('href'),
+      'https://example.test/mini-profiler-resources/results?id=a');
   }
 });
 
 test('flamegraph history requires explicit storage support, independently of snapshots', async t => {
   for (const supported of [undefined, 'false', 'true']) {
     const settings = { path: '/app/profiles/', snapshotsSupported: 'false', flamegraphsSupported: supported };
-    const { document } = await loadProfiler(t, { page: makePage({ has_flamegraph: true }), settings });
-    const history = document.querySelector('.profiler-flamegraphs-page-link');
+    const links = await openMore(t, makePage({ has_flamegraph: true }), settings);
+    const history = links.querySelector('.profiler-flamegraphs-page-link');
     assert.equal(!!history, supported === 'true');
     if (history) assert.equal(history.getAttribute('href'), 'https://example.test/app/profiles/flamegraphs');
-    assert.ok(document.querySelector('.profiler-show-flamegraph'));
+    assert.ok(links.ownerDocument.querySelector('.profiler-actions .profiler-show-flamegraph'));
   }
 });
 

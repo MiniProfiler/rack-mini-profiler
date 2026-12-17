@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## Unreleased
+
+- [FIX] `MiniProfiler.pageTransition()` keeps showing Fetch and XHR responses that were still in flight when it was called. Routers often load the next route's data before reporting the transition, so the badge emptied after SPA navigation. Pass `{ cancelPending: true }` to discard them as before.
+- [CHANGED] Calmer badge and popup: regular and medium font weights only, a muted palette, and one link style that inherits the text colour, underlines softly and doesn't change once visited. Durations and counts in the badge and timings table use a monospace font, as in 5.x.
+- [CHANGED] The selected request keeps its name, gets a tinted background and accent bar, and its popup lines up with the row, with a notch pointing at it and a close button. With a request open, ↑ and ↓ move between requests. Long request names are shortened in the middle again, as in 5.x, so the end of the path and query stays visible.
+- [CHANGED] The popup is more compact. SQL and each custom timing share one column with the count and duration (the whole SQL cell opens that step's queries), round trips only appear when they differ from the query or command count, client events fit on one line, start offsets drop a trailing `.0`, and the rarely used **Share**, **Snapshots** and **Flamegraph history** links move into the **more** dialog, now opened with a **•••** button.
+- [CHANGED] One **Show N more** / **Show less** toggle replaces **show time with children** and **show trivial**. It reveals trivial steps and client events together with a **Total** column, and only appears when it would reveal something; the trivial toggle used to appear on every request. `show_trivial` and `show_children` both start it expanded.
+- [CHANGED] Browser timings for a page load are drawn as a to-scale bar split into network, server, parsing, scripts and styles, and load phases, with labelled milestones (response, first paint, DOM ready, load) and a legend of phase durations. **Show more** lists every event with consistent names in aligned columns. Labels wrap below the bar when the popup is too narrow for them.
+- [CHANGED] In the SQL queries view, **Copy SQL** and **Copy backtrace** move from above every query into a small toolbar in the query's top right corner. It fades in once the pointer rests on a row, so scrolling past rows doesn't flash it, and is always shown on touch screens. The step column is wider and wraps long step names at `/`, instead of breaking them every few letters.
+- [FIX] Only report first paint for the page the badge is running in, not for shared results or other requests.
+
 ## 6.0.0.pre2 - 2026-12-17
 
 - [FIX] Scope `?pp=trace-exceptions` to the current request thread and fiber so concurrent threads or fibers (e.g. Puma, Falcon) cannot leak exceptions across requests, cap captured exception count and report size, and handle empty messages, nil backtraces, and invalid or dummy encodings when formatting reports.

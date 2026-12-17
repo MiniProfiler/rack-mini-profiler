@@ -21,7 +21,7 @@ Wider frames account for more samples. In the default wall-clock mode that inclu
 
 Click **flamegraph** in the profile or open `X-MiniProfiler-Flamegraph-Path` on the same origin. After a redirect, check the original response.
 
-Use **flamegraph history** or `/mini-profiler-resources/flamegraphs` to search by application path, excluding the mount prefix. History shows the newest 100 matches without query strings, scoped to your [user identity](production.md#identity-and-sharing). Anyone with the link and profiler access can open a graph.
+Use **Flamegraph history** in the **•••** (more options) dialog or `/mini-profiler-resources/flamegraphs` to search by application path, excluding the mount prefix. History shows the newest 100 matches without query strings, scoped to your [user identity](production.md#identity-and-sharing). Anyone with the link and profiler access can open a graph.
 
 `MemoryStore`, `FileStore` and `RedisStore` list saved async graphs until the profile expires. Direct responses and snapshots don't appear in history. Other stores still support direct links to saved graphs.
 

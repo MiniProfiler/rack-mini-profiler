@@ -102,7 +102,8 @@ function Backtraces({ level, busy, onChange }) {
   );
 }
 
-function MoreDialog({ page, path, group, onClose }) {
+function MoreDialog({ page, options, onClose }) {
+  const { path, snapshotGroup: group, snapshotsSupported, flamegraphsSupported } = options;
   const [detail, setDetail] = useState('default');
   const preview = useRef(null);
   const dialog = useRef(null);
@@ -303,12 +304,20 @@ function MoreDialog({ page, path, group, onClose }) {
               </div>
             )}
             {settings?.enabled && !target && <div class="profiler-more-note">Running a new request requires a recorded GET.</div>}
-            {settings?.commands && (
-              <button type="button" class="profiler-action profiler-commands" disabled={busy}
-                onClick={() => setReport({ title: 'All commands', commands: true })}>
-                All commands
-              </button>
-            )}
+            <div class="profiler-more-links">
+              <a href={`${path}results?id=${encodeURIComponent(page.id)}`} class="profiler-share-profiler-results"
+                target="_blank" rel="noopener noreferrer">Share</a>
+              {snapshotsSupported && <a class="profiler-snapshots-page-link" href={`${path}snapshots`}>Snapshots</a>}
+              {flamegraphsSupported && (
+                <a class="profiler-flamegraphs-page-link" href={`${path}flamegraphs`}>Flamegraph history</a>
+              )}
+              {settings?.commands && (
+                <button type="button" class="profiler-action profiler-commands" disabled={busy}
+                  onClick={() => setReport({ title: 'All commands', commands: true })}>
+                  All commands
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -316,12 +325,13 @@ function MoreDialog({ page, path, group, onClose }) {
   );
 }
 
-export function More({ page, path, group }) {
+export function More({ page, options }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" class="profiler-action profiler-more-actions" aria-haspopup="dialog" onClick={() => setOpen(true)}>more</button>
-      {open && <MoreDialog page={page} path={path} group={group} onClose={() => setOpen(false)} />}
+      <button type="button" class="profiler-action profiler-more-actions" aria-haspopup="dialog" aria-label="More options"
+        title="More options" onClick={() => setOpen(true)}>•••</button>
+      {open && <MoreDialog page={page} options={options} onClose={() => setOpen(false)} />}
     </>
   );
 }
