@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## 6.0.0.pre2 - 2026-12-17
 
 - [FIX] Scope `?pp=trace-exceptions` to the current request thread and fiber so concurrent threads or fibers (e.g. Puma, Falcon) cannot leak exceptions across requests, cap captured exception count and report size, and handle empty messages, nil backtraces, and invalid or dummy encodings when formatting reports.
 - [FIX] Strip CDN and proxy cache headers (`CDN-Cache-Control`, `*-CDN-Cache-Control`, `Surrogate-Control`, `Edge-Control`, `X-Accel-Expires`, `Expires`, `Last-Modified`, `Pragma`, `Age`, `ETag`, `Date`) case-insensitively when `disable_caching` is enabled.
