@@ -218,4 +218,50 @@ describe Rack::MiniProfiler do
     expect(response["x-miniprofiler-report"]).to eq("1")
     expect_profiler_headers(response, frame_options: "DENY")
   end
+
+  it "sends nosniff on static profiler assets and asset 404 responses" do
+    ok = request.get("#{base}includes.js")
+    expect(ok.status).to eq(200)
+    expect(ok["x-content-type-options"]).to eq("nosniff")
+
+    missing = request.get("#{base}does-not-exist.js")
+    expect(missing.status).to eq(404)
+    expect(missing["x-content-type-options"]).to eq("nosniff")
+  end
+
+  it "does not change profiler settings from substring pp= matches in other parameters" do
+    disable = request.get("/search?q=pp=disable")
+    expect(disable.status).to eq(200)
+    expect(CGI.unescape(disable["set-cookie"].to_s)).not_to include("dp=t")
+
+    backtrace = request.get("/search?q=pp=full-backtrace")
+    expect(backtrace.status).to eq(200)
+    expect(CGI.unescape(backtrace["set-cookie"].to_s)).not_to include("bt=1")
+  end
+
+  it "returns 400 for invalid UTF-8, malformed params, or bad multipart bodies on results and flamegraph endpoints" do
+    env =
+      Rack::MockRequest.env_for("#{base}results", method: "POST").merge(
+        "QUERY_STRING" => "a=\xFF".dup,
+      )
+    status, headers, _body = profiler.call(env)
+    expect(status).to eq(400)
+    expect(headers["x-content-type-options"]).to eq("nosniff")
+
+    multipart_env =
+      Rack::MockRequest.env_for(
+        "#{base}results",
+        :method => "POST",
+        "CONTENT_TYPE" => "multipart/form-data; boundary=abc",
+        :input => "--abc\r\nContent-Disposition: form-data; name=\"id\"\r\n\r\ntruncated",
+      )
+    mp_status, mp_headers, _mp_body = profiler.call(multipart_env)
+    expect(mp_status).to eq(400)
+    expect(mp_headers["x-content-type-options"]).to eq("nosniff")
+
+    fg_env = Rack::MockRequest.env_for("#{base}flamegraph").merge("QUERY_STRING" => "id[]=bad")
+    fg_status, fg_headers, _fg_body = profiler.call(fg_env)
+    expect(fg_status).to eq(400)
+    expect(fg_headers["x-content-type-options"]).to eq("nosniff")
+  end
 end

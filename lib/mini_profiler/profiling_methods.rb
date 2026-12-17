@@ -250,7 +250,7 @@ module Rack
           duration_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - start).to_f * 1000
         end
         c = current
-        return result if c.nil? || !request_authorized?
+        return result if c.nil? || !c.current_timer
         c.current_timer.add_custom(type, duration_ms, c.page_struct, commands: commands)
         result
       end

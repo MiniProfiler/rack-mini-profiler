@@ -67,10 +67,12 @@ Rails defaults to `FileStore` under `tmp/miniprofiler` on one filesystem. Plain 
 # config/initializers/mini_profiler.rb
 if Rails.env.production?
   config = Rack::MiniProfiler.config
-  config.storage_options = { url: ENV.fetch("REDIS_SERVER_URL") }
+  config.storage_options = { url: ENV.fetch("REDIS_SERVER_URL"), prefix: "my_app" }
   config.storage = Rack::MiniProfiler::RedisStore
 end
 ```
+
+Set a unique `prefix:` in `storage_options` when sharing a Redis or Memcached instance across applications. Otherwise, apps share the default key prefix (`MPRedisStore` or `MPMemcacheStore`), which also shares profiler auth tokens, saved results, and snapshots across apps.
 
 For Memcache, omit `client:` or construct your custom Dalli client with `serializer: Rack::MiniProfiler::MemcacheStore::RawSerializer`. Other Dalli serializers are rejected because flagged values may be decoded before the store reads them. For custom backends, implement `AbstractStore`.
 

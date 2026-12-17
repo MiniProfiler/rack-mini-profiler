@@ -119,6 +119,101 @@ describe "Rack::MiniProfiler - trace_exceptions" do
     )
   end
 
+  it "captures only exceptions raised on the current request thread and fiber" do
+    started = Queue.new
+    raised = Queue.new
+    worker = nil
+    app =
+      lambda do |_env|
+        worker =
+          Thread.new do
+            started.pop
+            begin
+              raise "OTHER-THREAD-SECRET token=abc123"
+            rescue StandardError
+              # Handled on background thread
+            ensure
+              raised << true
+            end
+          end
+        started << true
+        raised.pop
+
+        Fiber
+          .new do
+            raise "OTHER-FIBER-SECRET token=xyz789"
+          rescue StandardError
+            # Handled on another fiber in the same thread
+          end
+          .resume
+
+        begin
+          raise "CURRENT-THREAD-EXCEPTION"
+        rescue StandardError
+          # Handled on request thread
+        end
+        [200, { Rack::CONTENT_TYPE => "text/plain" }, ["ok"]]
+      end
+
+    profiler = Rack::MiniProfiler.new(app)
+    response = Rack::MockRequest.new(profiler).get("/?pp=trace-exceptions")
+    worker&.join
+
+    expect(response.status).to eq(200)
+    expect(response.body).to include("Exceptions: (1 total)")
+    expect(response.body).to include('RuntimeError - "CURRENT-THREAD-EXCEPTION"')
+    expect(response.body).not_to include("OTHER-THREAD-SECRET")
+    expect(response.body).not_to include("OTHER-FIBER-SECRET")
+  end
+
+  it "caps traced exceptions and handles empty messages, nil backtraces, and invalid encodings" do
+    app =
+      lambda do |_env|
+        1005.times do |i|
+          raise "Loop error #{i}"
+        rescue StandardError
+          # Ignore
+        end
+        [200, { Rack::CONTENT_TYPE => "text/plain" }, ["ok"]]
+      end
+
+    profiler = Rack::MiniProfiler.new(app)
+    response = Rack::MockRequest.new(profiler).get("/?pp=trace-exceptions")
+    expect(response.status).to eq(200)
+    expect(response.body).to include("Exceptions: (1000 total)")
+    expect(response.body).to include("(5 additional exceptions omitted; capture limit reached)")
+
+    bad_message_class =
+      Class.new(StandardError) do
+        def message
+          raise "broken message"
+        end
+      end
+    anon_exception = Class.new(StandardError).new("anonymous")
+    empty_exception = RuntimeError.new("")
+    binary_exception = RuntimeError.new("bad\xFF".b)
+    utf7_exception = RuntimeError.new("utf7-msg".dup.force_encoding(Encoding::UTF_7))
+    _status, _headers, body =
+      profiler.dump_exceptions(
+        [empty_exception, binary_exception, utf7_exception, anon_exception, bad_message_class.new],
+      )
+    text = body.join
+    expect(text).to include('RuntimeError - ""')
+    expect(text).to include("RuntimeError - \"bad\uFFFD\"")
+    expect(text).to include('RuntimeError - "utf7-msg"')
+    expect(text).to include("anonymous")
+    expect(text).to include("[unformattable exception: RuntimeError]")
+    expect(text.valid_encoding?).to be(true)
+  end
+
+  it "returns a 400 when Rack raises RangeError on oversized query strings" do
+    allow(Rack::Utils).to receive(:parse_nested_query).and_raise(RangeError, "query limit exceeded")
+
+    get "/raise_exceptions", pp: "trace-exceptions"
+    expect(last_response.status).to eq(400)
+    expect(last_response.body).to eq("Invalid trace-exceptions options.")
+  end
+
   describe "with exceptions" do
     it "unfiltered" do
       get "/raise_exceptions", pp: "trace-exceptions"

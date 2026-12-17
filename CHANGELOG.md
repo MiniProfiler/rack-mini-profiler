@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## Unreleased
+
+- [FIX] Scope `?pp=trace-exceptions` to the current request thread and fiber so concurrent threads or fibers (e.g. Puma, Falcon) cannot leak exceptions across requests, cap captured exception count and report size, and handle empty messages, nil backtraces, and invalid or dummy encodings when formatting reports.
+- [FIX] Strip CDN and proxy cache headers (`CDN-Cache-Control`, `*-CDN-Cache-Control`, `Surrogate-Control`, `Edge-Control`, `X-Accel-Expires`, `Expires`, `Last-Modified`, `Pragma`, `Age`, `ETag`, `Date`) case-insensitively when `disable_caching` is enabled.
+- [FIX] Match `?pp=` actions and `HTTP_REFERER` async flamegraph triggers on exact `&`-delimited query-parameter boundaries instead of substrings (also honoring a custom `profile_parameter` in `HTTP_REFERER`), and avoid raising on invalid UTF-8 query strings or `HTTP_REFERER` headers. Semicolon-separated `pp=` parameters are no longer matched.
+- [FIX] Fix `?flamegraph_sample_rate=` query parameter parsing and return 400 on Rack query-limit `RangeError`s and malformed/array/multipart parameters on `/results` and `/flamegraph`.
+- [FIX] Serialize `?pp=analyze-memory` with the shared memory-profiling lock, fix its inverted string truncation, handle dummy encodings safely, and bound tracked string counts.
+- [FIX] Send `X-Content-Type-Options: nosniff` on all static profiler asset responses, including 404s.
+- [FIX] Record `Rack::MiniProfiler.counter` timings whenever a profiling context is active, including in `:allow_all` mode and snapshots.
+- [BREAKING CHANGE] Require Rack 2.2 or later.
+
 ## 6.0.0.pre1 - 2026-12-17
 
 - [PERF] Cut the cost of SQL backtrace filtering by caching the filter configuration and the keep/drop decision per source file. With Rails defaults, profiling a page with 50 partials and 51 queries now adds about 4 ms instead of 13 ms.

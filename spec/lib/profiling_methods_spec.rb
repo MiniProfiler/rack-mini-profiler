@@ -44,30 +44,52 @@ describe Rack::MiniProfiler::ProfilingMethods do
       expect(stats[:duration]).to be_within(0.01).of(25.0)
     end
 
-    it "still times the block when authorization happens inside the block" do
-      Rack::MiniProfiler.deauthorize_request
-      context = Rack::MiniProfiler.create_current
-      Process.clock_set(2.0)
-
-      result =
-        Rack::MiniProfiler.counter("auth") do
-          Process.clock_set(2.015)
-          Rack::MiniProfiler.authorize_request
-          :authorized_inside
+    it "records custom timing in allow_all mode without calling authorize_request" do
+      Rack::MiniProfiler.reset_config
+      Rack::MiniProfiler.config.authorization_mode = :allow_all
+      store = Rack::MiniProfiler::MemoryStore.new
+      inner =
+        lambda do |_env|
+          Rack::MiniProfiler.counter("redis", 15.0)
+          [200, { Rack::CONTENT_TYPE => "text/plain" }, ["ok"]]
         end
+      profiler = Rack::MiniProfiler.new(inner, storage_instance: store)
+      response = Rack::MockRequest.new(profiler).get("/")
 
-      expect(result).to eq(:authorized_inside)
-      stats = context.page_struct[:custom_timing_stats]["auth"]
+      page = store.load(response["x-miniprofiler-ids"].split(",").first)
+      stats = page[:custom_timing_stats]["redis"]
       expect(stats[:count]).to eq(1)
-      expect(stats[:duration]).to be_within(0.01).of(15.0)
+      expect(stats[:duration]).to eq(15.0)
+    ensure
+      Rack::MiniProfiler.reset_config
     end
 
-    it "does not record custom timing when current is present but unauthorized" do
-      Rack::MiniProfiler.deauthorize_request
-      context = Rack::MiniProfiler.create_current
+    it "discards counter timings on unauthorized requests in allow_authorized mode" do
+      Rack::MiniProfiler.reset_config
+      Rack::MiniProfiler.config.authorization_mode = :allow_authorized
+      store = Rack::MiniProfiler::MemoryStore.new
+      inner =
+        lambda do |env|
+          Rack::MiniProfiler.authorize_request if env["authorize"]
+          Rack::MiniProfiler.counter("redis", 12.5)
+          [200, { Rack::CONTENT_TYPE => "text/plain" }, ["ok"]]
+        end
+      profiler = Rack::MiniProfiler.new(inner, storage_instance: store)
+      req = Rack::MockRequest.new(profiler)
 
-      expect(Rack::MiniProfiler.counter("redis") { :unauth }).to eq(:unauth)
-      expect(context.page_struct[:custom_timing_stats]).to be_empty
+      first = req.get("/", "authorize" => true)
+      cookie = Array(first[Rack::SET_COOKIE]).first.split(";").first
+
+      expect(store).to receive(:save).once.and_call_original
+      unauth = req.get("/", "HTTP_COOKIE" => cookie)
+      expect(unauth["x-miniprofiler-ids"]).to be_nil
+
+      auth = req.get("/", "HTTP_COOKIE" => cookie, "authorize" => true)
+      page = store.load(auth["x-miniprofiler-ids"].split(",").first)
+      expect(page[:custom_timing_stats]["redis"][:count]).to eq(1)
+      expect(page[:custom_timing_stats]["redis"][:duration]).to eq(12.5)
+    ensure
+      Rack::MiniProfiler.reset_config
     end
 
     it "returns block value safely when the block clears current" do

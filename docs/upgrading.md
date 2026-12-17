@@ -2,7 +2,7 @@
 
 See the [CHANGELOG](../CHANGELOG.md) for the full list. Before deploying:
 
-- **Runtime:** use Ruby 3.3 or newer. Each release supports only [maintained Ruby versions](https://www.ruby-lang.org/en/downloads/branches/).
+- **Runtime:** use Ruby 3.3+ and Rack 2.2+. Each release supports only [maintained Ruby versions](https://www.ruby-lang.org/en/downloads/branches/).
 - **Stored data:** `FileStore`, `RedisStore` and `MemcacheStore` now use JSON instead of Marshal. Plan for old links to stop working and users to need fresh authorization. There's no migration for old profiles, snapshots or tokens. Update any custom `Dalli::Client` to use `serializer: Rack::MiniProfiler::MemcacheStore::RawSerializer`.
 - **Frontend:** the Preact UI replaces the HTML templates, `MiniProfiler.templates` and `vendor.js`. Check custom styles, script tags and [asset pipeline settings](integrations.md#rails-asset-pipeline). The current Vite build targets Chrome/Edge 111+, Firefox 114+ and Safari 16.4+. No Node.js runtime is required.
 - **HTML with `<base>`:** configure a trusted [`public_origin`](configuration.md#badge-and-assets) or the badge won't appear. Check custom asset URLs and mount paths.

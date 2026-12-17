@@ -75,7 +75,7 @@ The default name filter is `/passw|email|secret|token|_key|crypt|salt|certificat
 | Option | Default | Effect |
 | --- | --- | --- |
 | `storage` | `MemoryStore` | [Store class](production.md#choose-storage). Rails normally selects `FileStore`. |
-| `storage_options` | `nil` | Store constructor options; Rails supplies a path for `FileStore`. |
+| `storage_options` | `nil` | Store constructor options; Rails supplies a path for `FileStore`. Set a unique `prefix:` when sharing `RedisStore` or `MemcacheStore` across apps. |
 | `storage_instance` | `nil` | Prebuilt store; otherwise the middleware constructs and caches one. |
 | `storage_failure` | Warn if logger present | Callback taking the storage exception. |
 | `snapshot_every_n_requests` | `-1` | Positive N samples one in N [eligible requests](snapshots.md). |

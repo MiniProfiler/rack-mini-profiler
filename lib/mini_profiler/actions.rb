@@ -124,9 +124,17 @@ module Rack
         resources_env["PATH_INFO"] = file_name
 
         rack_file =
-          Rack::Files.new(resources_root, "cache-control" => "max-age=#{cache_control_value}")
+          Rack::Files.new(
+            resources_root,
+            "cache-control" => "max-age=#{cache_control_value}",
+            "x-content-type-options" => "nosniff",
+          )
 
-        rack_file.call(resources_env)
+        status, headers, body = rack_file.call(resources_env)
+        unless headers.key?("x-content-type-options")
+          headers = headers.merge("x-content-type-options" => "nosniff")
+        end
+        [status, headers, body]
       end
 
       LIVE_REPORT_ACTIONS = %w[agent results async-profile-memory].freeze
@@ -154,6 +162,7 @@ module Rack
         header = env["HTTP_X_RACK_MINI_PROFILER"]
         query = env["QUERY_STRING"].to_s
         return if header && !LIVE_REPORT_ACTIONS.include?(header)
+        return unless query.valid_encoding? && query.encoding.ascii_compatible?
         # Only decode possible matches, including percent-encoded values.
         unless header || query.match?(/=(?:agent|results|async-profile-memory|[a-z-]{0,19}%)/)
           return
@@ -188,7 +197,7 @@ module Rack
         query = env["QUERY_STRING"].to_s
         unless request.get?
           has_format =
-            query.split("&").any? { |pair| CGI.unescape(pair.partition("=").first) == "format" }
+            query.b.split("&").any? { |pair| CGI.unescape(pair.partition("=").first) == "format" }
           return browser_results(request, env) unless has_format
 
           error = agent_error(405)
@@ -298,10 +307,31 @@ module Rack
         [status, headers, [message]]
       end
 
+      def safe_request_params(request)
+        request.params
+      rescue Rack::QueryParser::InvalidParameterError,
+             Rack::QueryParser::ParameterTypeError,
+             Rack::QueryParser::ParamsTooDeepError,
+             RangeError,
+             EOFError
+        nil
+      rescue StandardError => e
+        raise unless e.class.name&.start_with?("Rack::Multipart::")
+        nil
+      end
+
       def browser_results(request, env)
-        id = request.params["id"]
-        group_name = request.params["group"]
         headers = PROFILER_HEADERS.merge("vary" => RESULTS_VARY)
+        params = safe_request_params(request)
+        id = params["id"] if params
+        group_name = params["group"] if params
+        unless params && (id.nil? || String === id) && (group_name.nil? || String === group_name)
+          return [
+            400,
+            headers.merge(Rack::CONTENT_TYPE => "text/plain; charset=utf-8"),
+            ["Invalid request parameters."]
+          ]
+        end
         is_snapshot = group_name && group_name.size > 0
         if is_snapshot
           unless @can_load_snapshot
@@ -374,7 +404,15 @@ module Rack
 
       def serve_flamegraph(env)
         request = Rack::Request.new(env)
-        id = request.params["id"]
+        params = safe_request_params(request)
+        id = params["id"] if params
+        unless params && (id.nil? || String === id)
+          return [
+            400,
+            PROFILER_HEADERS.merge(Rack::CONTENT_TYPE => "text/plain; charset=utf-8"),
+            ["Invalid request parameters."]
+          ]
+        end
         page_struct = @storage.load(id)
 
         if !page_struct

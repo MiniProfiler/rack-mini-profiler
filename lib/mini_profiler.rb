@@ -34,6 +34,22 @@ module Rack
 
     TRACE_FILTER_MAX_BYTES = 1024
     TRACE_FILTER_TIMEOUT = 0.05 # seconds per match
+    TRACE_EXCEPTIONS_LIMIT = 1000
+    TRACE_EXCEPTIONS_MAX_BYTES = 512 * 1024
+    ANALYZE_MEMORY_MAX_TRACKED_STRINGS = 20_000
+    CACHE_HEADERS_TO_STRIP = {
+      "etag" => true,
+      "date" => true,
+      "cache-control" => true,
+      "cdn-cache-control" => true,
+      "surrogate-control" => true,
+      "edge-control" => true,
+      "x-accel-expires" => true,
+      "expires" => true,
+      "last-modified" => true,
+      "pragma" => true,
+      "age" => true,
+    }.freeze
     BASE_TAG_RE = %r{<base[\s/>]}in
     BASE_SCAN_SMALL_CHUNK_BYTES = 4096
     BASE_SCAN_BUFFER_BYTES = 16_384
@@ -45,6 +61,10 @@ module Rack
     UNSET_USER = Object.new.freeze
     private_constant :TRACE_FILTER_MAX_BYTES,
                      :TRACE_FILTER_TIMEOUT,
+                     :TRACE_EXCEPTIONS_LIMIT,
+                     :TRACE_EXCEPTIONS_MAX_BYTES,
+                     :ANALYZE_MEMORY_MAX_TRACKED_STRINGS,
+                     :CACHE_HEADERS_TO_STRIP,
                      :BASE_TAG_RE,
                      :BASE_SCAN_SMALL_CHUNK_BYTES,
                      :BASE_SCAN_BUFFER_BYTES,
@@ -348,11 +368,22 @@ module Rack
 
       trace_exceptions = matches_action?("trace-exceptions", actions) && defined?(TracePoint)
       status, headers, body, exceptions, trace = nil
+      dropped_exceptions = 0
 
       if trace_exceptions
         exceptions = []
-        trace = TracePoint.new(:raise) { |tp| exceptions << tp.raised_exception }
-        trace.enable
+        request_fiber = Fiber.current
+        trace =
+          TracePoint.new(:raise) do |tp|
+            next unless Fiber.current.equal?(request_fiber)
+
+            if exceptions.size < TRACE_EXCEPTIONS_LIMIT
+              exceptions << tp.raised_exception
+            else
+              dropped_exceptions += 1
+            end
+          end
+        trace.enable(target_thread: Thread.current)
       end
 
       begin
@@ -367,8 +398,9 @@ module Rack
         # Prevent response body from being compressed
         env["HTTP_ACCEPT_ENCODING"] = "identity" if config.suppress_encoding
 
-        if matches_action?("flamegraph", actions) || matches_action?("async-flamegraph", actions) ||
-             actions["HTTP_REFERER"] =~ /pp=async-flamegraph/
+        if matches_action?("flamegraph", actions) || matches_action?("flamegraph_embed", actions) ||
+             matches_action?("async-flamegraph", actions) ||
+             referer_matches_action?("async-flamegraph", actions)
           if defined?(StackProf) && StackProf.respond_to?(:run)
             options =
               action_parameters(env)&.values_at(
@@ -388,22 +420,24 @@ module Rack
 
             # do not sully our profile with mini profiler timings
             current.measure = false
-            match_data, mode_match_data, ignore_gc_match_data = options
+            sample_rate_param, mode_param, ignore_gc_param = options
 
-            if match_data && !match_data[1].to_f.zero?
-              sample_rate = match_data[1].to_f
+            parsed_rate = sample_rate_param && Float(sample_rate_param, exception: false)
+            if parsed_rate && parsed_rate > 0 && parsed_rate < 1000 &&
+                 (parsed_rate * 1000).to_i.between?(1, 999_999)
+              sample_rate = parsed_rate
             else
               sample_rate = config.flamegraph_sample_rate
             end
 
-            if mode_match_data && %i[cpu wall object custom].include?(mode_match_data.to_sym)
-              mode = mode_match_data.to_sym
+            if mode_param && %i[cpu wall object custom].include?(mode_param.to_sym)
+              mode = mode_param.to_sym
             else
               mode = config.flamegraph_mode
             end
 
-            if ignore_gc_match_data
-              ignore_gc = ignore_gc_match_data == "true"
+            if ignore_gc_param
+              ignore_gc = ignore_gc_param == "true"
             else
               ignore_gc = config.flamegraph_ignore_gc
             end
@@ -464,7 +498,9 @@ module Rack
           )
         end
 
-        return client_settings.handle_cookie(dump_exceptions exceptions)
+        return(
+          client_settings.handle_cookie(dump_exceptions(exceptions, truncated: dropped_exceptions))
+        )
       end
 
       if matches_action?("env", env)
@@ -486,7 +522,8 @@ module Rack
 
       page_struct = finish_page(env, status, start, notify: !requests_page && !flamegraph)
 
-      if flamegraph && matches_action?("flamegraph", env)
+      if flamegraph &&
+           (matches_action?("flamegraph", env) || matches_action?("flamegraph_embed", env))
         body.close if body.respond_to? :close
         # The in-page viewer needs only the sampled data, not a second HTML page.
         if env["HTTP_ACCEPT"] == "application/vnd.rack-mini-profiler+json"
@@ -512,25 +549,15 @@ module Rack
     def matches_action?(action, env)
       return true if env["HTTP_X_RACK_MINI_PROFILER"] == action
 
-      qs = env["QUERY_STRING"]
-      return false if qs.nil? || qs.empty?
-
-      param = @config.profile_parameter
-      if param == "pp"
-        return false unless qs.include?("pp=")
-      else
-        param_str = param.to_s
-        return false unless qs.include?(param_str)
-      end
-
-      qs.include?("#{param}=#{action}")
+      query_has_action?(env["QUERY_STRING"], @config.profile_parameter, action)
     end
 
     def action_parameters(env)
       Rack::Utils.parse_nested_query(env["QUERY_STRING"])
     rescue Rack::QueryParser::InvalidParameterError,
            Rack::QueryParser::ParameterTypeError,
-           Rack::QueryParser::ParamsTooDeepError
+           Rack::QueryParser::ParamsTooDeepError,
+           RangeError
       nil
     end
 
@@ -539,13 +566,26 @@ module Rack
       # Rack::ETag has already inserted some nonesense in the chain
       content_type = headers[Rack::CONTENT_TYPE]
 
-      headers["x-miniprofiler-original-cache-control"] = headers[
-        Rack::CACHE_CONTROL
-      ] unless headers[Rack::CACHE_CONTROL].nil?
+      original_cache_control = headers[Rack::CACHE_CONTROL]
+      if original_cache_control.nil?
+        headers.each do |name, value|
+          if name.casecmp?(Rack::CACHE_CONTROL)
+            original_cache_control = value
+            break
+          end
+        end
+      end
+      headers[
+        "x-miniprofiler-original-cache-control"
+      ] = original_cache_control unless original_cache_control.nil?
 
       if config.disable_caching
-        headers.delete(Rack::ETAG)
-        headers.delete("date") || headers.delete("Date")
+        headers.keys.each do |name|
+          downcased = name.downcase
+          if CACHE_HEADERS_TO_STRIP.key?(downcased) || downcased.end_with?("-cdn-cache-control")
+            headers.delete(name)
+          end
+        end
         headers[Rack::CACHE_CONTROL] = "no-store, must-revalidate, private, max-age=0"
       end
 
@@ -682,21 +722,32 @@ module Rack
       end
     end
 
-    def dump_exceptions(exceptions)
+    def dump_exceptions(exceptions, truncated: 0)
       body = "Exceptions raised during request\n\n".dup
       if exceptions.empty?
         body << "No exceptions raised"
+        if truncated > 0
+          body << "\n(#{truncated} additional exceptions omitted; capture limit reached)"
+        end
       else
         body << "Exceptions: (#{exceptions.size} total)\n"
+        if truncated > 0
+          body << "(#{truncated} additional exceptions omitted; capture limit reached)\n"
+        end
         exceptions
           .group_by(&:class)
           .each do |klass, exceptions_per_class|
-            body << "  #{klass.name} (#{exceptions_per_class.size})\n"
+            body << "  #{klass.name || klass} (#{exceptions_per_class.size})\n"
           end
 
         body << "\nBacktraces\n"
         exceptions.each_with_index do |e, i|
-          body << "##{i + 1}: #{e.class} - \"#{e.message.lines.first.chomp}\"\n  #{e.backtrace.join("\n  ")}\n\n"
+          entry = format_traced_exception(e, i + 1)
+          if body.bytesize + entry.bytesize > TRACE_EXCEPTIONS_MAX_BYTES
+            body << "[Exceptions output truncated]\n"
+            break
+          end
+          body << entry
         end
       end
       text_result(body)
@@ -732,29 +783,16 @@ module Rack
     end
 
     def analyze_memory
-      require "objspace"
+      locked = MemoryReport::LOCK.try_lock
+      unless locked
+        return text_result("Memory analysis is already in progress in this process.", status: 503)
+      end
 
-      utf8 = "utf-8"
+      require "objspace"
 
       GC.start
 
-      trunc =
-        lambda do |str|
-          str = str.length > 200 ? str : str[0..200]
-
-          if str.encoding != Encoding::UTF_8
-            str = str.dup
-            str.force_encoding(utf8)
-
-            unless str.valid_encoding?
-              # work around bust string with a double conversion
-              str.encode!("utf-16", "utf-8", invalid: :replace)
-              str.encode!("utf-8", "utf-16")
-            end
-          end
-
-          str
-        end
+      trunc = lambda { |str| utf8_scrub(str.length > 200 ? str[0, 200] : str) }
 
       body = "ObjectSpace stats:\n\n".dup
 
@@ -768,31 +806,49 @@ module Rack
       sample_strings = []
 
       max_size = 1000
-      sample_every = total_strings / max_size
+      sample_every = [total_strings / max_size, 1].max
 
       i = 0
       ObjectSpace.each_object(String) do |str|
         i += 1
-        string_counts[str] += 1
-        strings << [trunc.call(str), str.length]
-        sample_strings << [trunc.call(str), str.length] if i % sample_every == 0
+        truncated = trunc.call(str)
+        if string_counts.key?(truncated)
+          string_counts[truncated] += 1
+        elsif string_counts.size < ANALYZE_MEMORY_MAX_TRACKED_STRINGS
+          string_counts[truncated] = 1
+        else
+          string_counts.delete_if { |_, count| count == 1 }
+          if string_counts.size >= ANALYZE_MEMORY_MAX_TRACKED_STRINGS
+            top = string_counts.max_by(max_size * 4) { |_, count| count }
+            string_counts.clear
+            top.each { |k, v| string_counts[k] = v }
+          end
+          string_counts[truncated] = 1
+        end
+        strings << [truncated, str.length]
+        if sample_strings.length < max_size && i % sample_every == 0
+          sample_strings << [truncated, str.length]
+        end
         trim_strings(strings, max_size) if strings.length > max_size * 2
       end
 
       trim_strings(strings, max_size)
 
       body << "\n\n\n1000 Largest strings:\n\n"
-      body << strings.map { |s, len| "#{s[0..1000]}\n(len: #{len})\n\n" }.join("\n")
+      body << strings.map { |s, len| "#{s}\n(len: #{len})\n\n" }.join("\n")
 
       body << "\n\n\n1000 Sample strings:\n\n"
-      body << sample_strings.map { |s, len| "#{s[0..1000]}\n(len: #{len})\n\n" }.join("\n")
+      body << sample_strings.map { |s, len| "#{s}\n(len: #{len})\n\n" }.join("\n")
 
       body << "\n\n\n1000 Most common strings:\n\n"
-      body << string_counts.sort { |a, b| b[1] <=> a[1] }[0..max_size]
-        .map { |s, len| "#{trunc.call(s)}\n(x #{len})\n\n" }
+      body << string_counts
+        .max_by(max_size) { |_, count| count }
+        .map { |s, count| "#{s}\n(x #{count})\n\n" }
         .join("\n")
 
       text_result(body)
+    ensure
+      MemoryReport::LOCK.unlock if locked
     end
 
     def text_result(body, status: 200, headers: nil)
@@ -833,6 +889,67 @@ module Rack
     end
 
     private
+
+    def query_has_action?(qs, param, action)
+      return false if qs.nil? || qs.empty?
+
+      if param == "pp"
+        return false unless qs.include?("pp=")
+        needle = "pp=#{action}"
+      else
+        param_str = param.to_s
+        return false unless qs.include?(param_str)
+        needle = "#{param_str}=#{action}"
+      end
+
+      needle_bytes = needle.bytesize
+      qs_bytes = qs.bytesize
+      offset = 0
+      while (idx = qs.byteindex(needle, offset))
+        before_ok = idx == 0 || qs.getbyte(idx - 1) == 38 # '&'
+        after_idx = idx + needle_bytes
+        after_ok = after_idx == qs_bytes || qs.getbyte(after_idx) == 38 # '&'
+        return true if before_ok && after_ok
+
+        offset = idx + needle_bytes
+      end
+      false
+    end
+
+    def referer_matches_action?(action, env)
+      referer = env["HTTP_REFERER"]
+      return false if referer.nil? || referer.empty?
+
+      q_idx = referer.byteindex("?")
+      return false unless q_idx
+
+      query = referer.byteslice(q_idx + 1, referer.bytesize - q_idx - 1)
+      if (frag_idx = query.byteindex("#"))
+        query = query.byteslice(0, frag_idx)
+      end
+      query_has_action?(query, @config.profile_parameter, action)
+    end
+
+    def utf8_scrub(str)
+      s = str.to_s
+      if s.encoding == Encoding::UTF_8
+        s.valid_encoding? ? s : s.scrub
+      elsif s.encoding == Encoding::ASCII_8BIT
+        s.dup.force_encoding(Encoding::UTF_8).scrub
+      else
+        s.encode(Encoding::UTF_8, invalid: :replace, undef: :replace)
+      end
+    rescue EncodingError
+      s.b.force_encoding(Encoding::UTF_8).scrub
+    end
+
+    def format_traced_exception(exception, index)
+      first_line = utf8_scrub(exception.message).lines.first&.chomp.to_s
+      backtrace = Array(exception.backtrace).map { |line| utf8_scrub(line) }.join("\n  ")
+      "##{index}: #{exception.class} - \"#{first_line}\"\n  #{backtrace}\n\n"
+    rescue StandardError => e
+      "##{index}: #{exception.class} - [unformattable exception: #{e.class}]\n\n"
+    end
 
     def filter_trace_exceptions(exceptions, params)
       return false unless params

@@ -133,9 +133,24 @@ describe Rack::MiniProfiler do
     before(:each) { Rack::MiniProfiler.config.enable_advanced_debugging_tools = true }
 
     describe "with analyze-memory query" do
-      it "returns ObjectSpace statistics" do
+      it "returns ObjectSpace statistics with long strings truncated and dummy encodings handled" do
+        long_marker = "MPRMP_TRUNC_TEST_" + ("x" * 50_000)
+        dummy_encoded = "MPRMP_UTF7_TEST".dup.force_encoding(Encoding::UTF_7)
         do_get(pp: "analyze-memory")
+        expect(last_response.status).to eq(200)
         expect(last_response.body).to include("Largest strings:")
+        expect(last_response.body).to include("MPRMP_TRUNC_TEST_")
+        expect(last_response.body).not_to include("MPRMP_TRUNC_TEST_" + ("x" * 250))
+        expect(long_marker.length).to eq(50_017)
+        expect(dummy_encoded.encoding).to eq(Encoding::UTF_7)
+      end
+
+      it "returns 503 when memory profiling lock is already held" do
+        Rack::MiniProfiler::MemoryReport::LOCK.synchronize do
+          do_get(pp: "analyze-memory")
+          expect(last_response.status).to eq(503)
+          expect(last_response.body).to include("already in progress")
+        end
       end
     end
 

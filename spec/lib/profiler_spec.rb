@@ -399,13 +399,73 @@ describe Rack::MiniProfiler do
     it "passes valid flamegraph options to StackProf.run" do
       stackprof = double
       stub_const("StackProf", stackprof)
-      expect(stackprof).to receive(:respond_to?).with(:run).and_return(true)
+      allow(stackprof).to receive(:respond_to?).with(:run).and_return(true)
       expect(stackprof).to receive(:run).with(
-        hash_including(mode: :cpu, ignore_gc: true),
+        hash_including(mode: :cpu, ignore_gc: true, interval: 5000),
       ).and_return({})
       profiler.call(
-        Rack::MockRequest.env_for("/?pp=flamegraph&flamegraph_mode=cpu&flamegraph_ignore_gc=true"),
+        Rack::MockRequest.env_for(
+          "/?pp=flamegraph&flamegraph_sample_rate=5&flamegraph_mode=cpu&flamegraph_ignore_gc=true",
+        ),
       )
+
+      expect(stackprof).to receive(:run).with(hash_including(interval: 51_000)).and_return({})
+      profiler.call(Rack::MockRequest.env_for("/?pp=flamegraph&flamegraph_sample_rate=51"))
+
+      expect(stackprof).to receive(:run).with(hash_including(interval: 250)).and_return({})
+      profiler.call(Rack::MockRequest.env_for("/?pp=flamegraph_embed&flamegraph_sample_rate=0.25"))
+    end
+
+    it "falls back to the configured flamegraph_sample_rate for out-of-range or non-numeric values" do
+      stackprof = double
+      stub_const("StackProf", stackprof)
+      allow(stackprof).to receive(:respond_to?).with(:run).and_return(true)
+
+      %w[0 -1 abc 0.0001 1000 1e300 NaN Infinity].each do |rate|
+        expect(stackprof).to receive(:run).with(hash_including(interval: 500)).and_return({})
+        profiler.call(Rack::MockRequest.env_for("/?pp=flamegraph&flamegraph_sample_rate=#{rate}"))
+      end
+    end
+
+    it "matches HTTP_REFERER async-flamegraph on exact query boundaries and handles invalid UTF-8" do
+      stackprof = double
+      stub_const("StackProf", stackprof)
+      allow(stackprof).to receive(:respond_to?).with(:run).and_return(true)
+
+      expect(stackprof).to receive(:run).once.and_yield.and_return({})
+      profiler.call(
+        Rack::MockRequest.env_for(
+          "/",
+          "HTTP_REFERER" => "/origin?a=1&pp=async-flamegraph&b=2#section",
+        ),
+      )
+
+      expect(stackprof).not_to receive(:run)
+      [
+        "/search?q=pp=async-flamegraph",
+        "/pp=async-flamegraph",
+        "/origin?otherpp=async-flamegraph",
+        "/origin?bad=\xFF".dup,
+      ].each do |referer|
+        status, = profiler.call(Rack::MockRequest.env_for("/", "HTTP_REFERER" => referer))
+        expect(status).to eq(200)
+      end
+    end
+
+    it "returns a 400 when Rack query parsing raises RangeError for flamegraph options" do
+      stackprof = double("stackprof")
+      stub_const("StackProf", stackprof)
+      allow(stackprof).to receive(:respond_to?).with(:run).and_return(true)
+      expect(stackprof).not_to receive(:run)
+      allow(Rack::Utils).to receive(:parse_nested_query).and_raise(
+        RangeError,
+        "query limit exceeded",
+      )
+
+      status, headers, body = profiler.call(Rack::MockRequest.env_for("/?pp=flamegraph"))
+      expect(status).to eq(400)
+      expect(headers["x-content-type-options"]).to eq("nosniff")
+      expect(body).to eq(["Invalid flamegraph options."])
     end
 
     it "returns a 400 for malformed flamegraph shapes and Rack query parsing errors" do
