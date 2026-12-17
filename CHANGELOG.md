@@ -1,6 +1,6 @@
 # CHANGELOG
 
-## Unreleased
+## 6.0.0.pre3 - 2026-12-17
 
 - [FIX] `MiniProfiler.pageTransition()` keeps showing Fetch and XHR responses that were still in flight when it was called. Routers often load the next route's data before reporting the transition, so the badge emptied after SPA navigation. Pass `{ cancelPending: true }` to discard them as before.
 - [CHANGED] Calmer badge and popup: regular and medium font weights only, a muted palette, and one link style that inherits the text colour, underlines softly and doesn't change once visited. Durations and counts in the badge and timings table use a monospace font, as in 5.x.
