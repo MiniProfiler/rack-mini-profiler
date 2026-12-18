@@ -1,11 +1,13 @@
 # CHANGELOG
 
-## Unreleased
+## 6.0.0.pre4 - 2026-12-18
 
-- [FEATURE] `config.css_variables` fits the badge to the page: reserve space for a fixed header (`top_offset`), set the stacking order (`z_index`), and set badge colours. The values travel with the profiler script as CSS custom properties, so pages without the profiler carry no extra CSS. See [Fitting the badge to the page](docs/configuration.md#fitting-the-badge-to-the-page).
-- [FIX] The page load stays in the badge's request list when later requests reach `max_traces_to_show`; the limit drops the oldest of the other requests instead. [#687](https://github.com/MiniProfiler/rack-mini-profiler/issues/687)
-- [FIX] `?pp=agent` reports leave SQL operators such as `<=`, `<>`, `<@` and `<->` readable instead of escaping the `<`. [#686](https://github.com/MiniProfiler/rack-mini-profiler/issues/686)
-- [FEATURE] Agent reports highlight the popup's possible N+1s, show the timers and Ruby callers behind them, and include SQL and custom timing counts per timer.
+- [FEATURE] `?pp=agent` reports now lead with the same possible N+1 warnings as the popup. Each warning shows the owning timers and Ruby callers, with up to ten application frames per caller chain in the default report. Timer rows include SQL and custom timing counts and durations. See [Agent reports](docs/agent-reports.md).
+- [FEATURE] Use `config.css_variables` to move the badge below a fixed header (`top_offset`), set its stacking order (`z_index`) and change its colours. See [Fitting the badge to the page](docs/configuration.md#fitting-the-badge-to-the-page).
+- [CHANGED] Summary and default reports shorten wide SQL projections and show fewer one-off queries to leave room for callers. **Full SQL** still includes every captured statement and now marks the queries behind each warning.
+- [FIX] Keep the page load in the badge's request list when later requests reach `max_traces_to_show`. The oldest of the other requests drops off instead. [#687](https://github.com/MiniProfiler/rack-mini-profiler/issues/687)
+- [FIX] Keep SQL operators such as `<=`, `<>`, `<@` and `<->` readable in agent reports instead of escaping the `<`. [#686](https://github.com/MiniProfiler/rack-mini-profiler/issues/686)
+- [FIX] Keep the drop-downs and buttons in the **more** dialog aligned when the host page styles form controls.
 
 ## 6.0.0.pre3 - 2026-12-17
 
