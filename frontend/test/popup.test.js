@@ -132,6 +132,28 @@ test('sends Rack form data, deduplicates ids, and aggregates completed traces be
   assert.equal(find('.profiler-redis-count'), null);
 });
 
+test('keeps the page load listed when later requests reach the display limit', async t => {
+  const { posts, api, window } = await popup(t, { ids: 'b,a', currentId: 'a', maxTraces: '3', controls: 'true' });
+  const names = () => [...window.document.querySelectorAll('.profiler-button .profiler-name')].map(el => el.textContent);
+  posts[0].finish();
+  posts[1].finish();
+  for (const id of ['c', 'd', 'e']) {
+    api.fetchResultsExposed([id]);
+    posts.at(-1).finish();
+  }
+  await tick();
+  assert.deepEqual(names(), ['/a', '/d', '/e']);
+});
+
+test('a display limit of one keeps only the page load', async t => {
+  const { posts, api, window } = await popup(t, { ids: 'a', currentId: 'a', maxTraces: '1', controls: 'true' });
+  posts[0].finish();
+  api.fetchResultsExposed(['b']);
+  posts[1].finish();
+  await tick();
+  assert.deepEqual([...window.document.querySelectorAll('.profiler-button .profiler-name')].map(el => el.textContent), ['/a']);
+});
+
 test('one compact timing opens directly, then expands into a reversible stack as more requests arrive', async t => {
   const { window, posts, find, key } = await popup(t, { ids: 'a,b', collapseResults: 'true' });
   posts[0].finish();

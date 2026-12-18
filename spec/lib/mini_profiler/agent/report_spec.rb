@@ -149,6 +149,11 @@ RSpec.describe Rack::MiniProfiler::Agent::Report do
     )
     timer = page.root.add_child("1. `label`\u2028### forged")
     timer.record_time(20)
+    page.root.add_custom(
+      "<!-- x <?php <https://example.test> <1@localhost> <=$@example.test> a <= b <> c <@ d <-> e",
+      1,
+      page,
+    )
     sql = 'SELECT * FROM "<probe>[table](//example.test)"'
     record(sql, timer: timer, frame: "app/[frame](//example.test)<probe>.rb:12")
     record("SELECT id FROM books", timer: timer)
@@ -161,6 +166,7 @@ RSpec.describe Rack::MiniProfiler::Agent::Report do
         "&#35; custom &#91;link&#93;(//example.test)",
         "https&#58;//example.test a&#64;&#8203;example.test",
         'SELECT * FROM "&#60;probe>&#91;table&#93;(//example.test)"',
+        "&#60;!-- x &#60;?php &#60;https&#58;//example.test> &#60;1@localhost> &#60;=$@example.test> a <= b <> c <@ d <-> e",
       )
       expect(text).not_to include("private=query", "\u2028", "\n### forged")
       frame = "app/&#91;frame&#93;(//example.test)&#60;probe>.rb:12"
@@ -175,8 +181,8 @@ RSpec.describe Rack::MiniProfiler::Agent::Report do
   end
 
   it "keeps Markdown-safe headlines within the byte budget after escaping and clipping" do
-    page[:request_method] = "METHOD<>\x00" + "界" * 20
-    page[:request_path] = "/" + "[<界]" * 600 + "?private=query"
+    page[:request_method] = "METHOD<b>\x00" + "界" * 20
+    page[:request_path] = "/" + "[</界]" * 600 + "?private=query"
     headlines = %w[summary default high].map { |mode| report(mode).lines.first }
     expect(headlines.uniq.size).to eq(1)
     expect(headlines.first).to be_valid_encoding

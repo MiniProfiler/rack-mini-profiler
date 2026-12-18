@@ -53,7 +53,13 @@ module Rack
 
           # Entities keep delimiters literal in the renderer, even if a byte
           # budget clips a field. Leave ordinary filenames and SQL punctuation alone.
-          text = text.gsub(/[\\&\[\]`|~]|<(?=\S)|(?<= )#/) { |c| "&##{c.ord};" }
+          # Markdown HTML and URL autolinks need a letter, "/", "!" or "?" after
+          # "<"; email autolinks such as <1@localhost> need an "@" before the
+          # next ">". Operators such as <=, <> and <@ stay readable.
+          text =
+            text.gsub(
+              %r{[\\&\[\]`|~]|<(?=[A-Za-z/!?]|[^\s<>@]++@[A-Za-z0-9][^\s<>@]*+>)|(?<= )#},
+            ) { |c| "&##{c.ord};" }
           text = text.sub(/\A[+*=>#-]|\A[0-9]{1,9}\K[.)]/) { |c| "&##{c.ord};" }
           # GFM can autolink email after decoding entities, so break the address
           # with a zero-width space. URL triggers are checked before decoding.

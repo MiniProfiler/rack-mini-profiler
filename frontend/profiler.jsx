@@ -150,6 +150,15 @@ function Totals({ count, time, sql, redis, hasDuplicates, repeated, expanded, on
   );
 }
 
+// Keep the page load listed; later requests share the rest of the limit.
+function retain(results, limit, pinnedId) {
+  if (results.length <= limit) return results;
+  if (!pinnedId || !results.some(result => result.id === pinnedId)) return results.slice(-limit);
+  const others = results.filter(result => result.id !== pinnedId);
+  const kept = new Set(limit > 1 ? others.slice(1 - limit) : []);
+  return results.filter(result => result.id === pinnedId || kept.has(result));
+}
+
 const empty = { results: [], count: 0, time: 0, sql: 0, redis: 0, expanded: false, active: null, selection: null };
 
 export function Profiler({ ref, container, options }) {
@@ -175,7 +184,7 @@ export function Profiler({ ref, container, options }) {
       if (!(options.maxTracesToShow > 0)) return;
       if (container.contains(document.activeElement)) checkEvictedFocus.current = true;
       setState(previous => {
-        const nextResults = [...previous.results, { page, id }].slice(-options.maxTracesToShow);
+        const nextResults = retain([...previous.results, { page, id }], options.maxTracesToShow, options.currentId);
         const keepActive = previous.active !== null && nextResults.some(result => result.id === previous.active);
         return {
           ...previous,

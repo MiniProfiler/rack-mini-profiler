@@ -41,7 +41,7 @@ Defaults below are for plain Rack unless noted. See the [base configuration](../
 | `collapse_results` | `true` | Show a single badge; click to expand multiple requests. |
 | `show_controls` | `false` | Keep the list expanded with controls. |
 | `show_total_sql_count` | `false` | Include SQL (including cached) and Redis counts in the list and badge tooltip. |
-| `max_traces_to_show` | `20` | Retain this many recent requests in the list. Totals include earlier requests. |
+| `max_traces_to_show` | `20` | Retain this many requests in the list: the page load and the most recent others. Totals include earlier requests. |
 | `show_trivial` | `false` | Open the popup with **Show more** expanded: short timings and the **Total** column. |
 | `show_children` | `false` | Same as `show_trivial`. |
 | `enable_hotwire_turbo_drive_support` | `false` | Keep the badge across Turbo Drive navigations. |
