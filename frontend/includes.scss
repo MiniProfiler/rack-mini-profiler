@@ -10,6 +10,19 @@ $normalFonts: system-ui, sans-serif;
 $codeFonts: ui-monospace, Consolas, monospace;
 $zindex: 2147483640; // near 32bit max 2147483647
 
+// Host pages can set these through `config.css_variables`, e.g. to keep a
+// fixed header clear or match the badge to it.
+$topOffset: var(--mini-profiler-top-offset, 0px);
+$badgeBackground: var(--mini-profiler-badge-background, #fff);
+$badgeNumberColor: var(--mini-profiler-badge-color, #{$numberColor});
+$badgeTextColor: var(--mini-profiler-badge-color, #{$textColor});
+$badgeMutedColor: var(--mini-profiler-badge-muted-color, #{$mutedColor});
+$badgeBorderColor: var(--mini-profiler-badge-border-color, #{$buttonBorderColor});
+$badgeAccentColor: var(--mini-profiler-badge-accent-color, #{$accentColor});
+// Close to $subtle and $selectedColor with the default colours.
+$badgeHoverBackground: color-mix(in srgb, #{$badgeAccentColor} 5%, #{$badgeBackground});
+$badgeActiveBackground: color-mix(in srgb, #{$badgeAccentColor} 10%, #{$badgeBackground});
+
 // do some resets
 .mp-snapshots,
 .profiler-result,
@@ -746,12 +759,12 @@ $zindex: 2147483640; // near 32bit max 2147483647
 
 // ajaxed-in results will be appended to this
 .profiler-results {
-  z-index: $zindex + 3;
+  z-index: var(--mini-profiler-z-index, #{$zindex + 3});
   position: fixed;
   display: flex;
   flex-direction: column;
-  max-height: 100vh;
-  max-height: 100dvh;
+  max-height: calc(100vh - #{$topOffset});
+  max-height: calc(100dvh - #{$topOffset});
   max-width: 100vw;
 
   $radius: 10px;
@@ -846,7 +859,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
   }
 
   &.profiler-top {
-    top: 0px;
+    top: $topOffset;
     .profiler-popup { top: 2px; }
 
     &.profiler-left {
@@ -859,7 +872,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
 
       .profiler-button,
       .profiler-controls {
-        border-right: 1px solid $buttonBorderColor;
+        border-right: 1px solid $badgeBorderColor;
       }
     }
 
@@ -873,7 +886,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
 
       .profiler-button,
       .profiler-controls {
-        border-left: 1px solid $buttonBorderColor;
+        border-left: 1px solid $badgeBorderColor;
       }
     }
   }
@@ -892,7 +905,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
 
       .profiler-button,
       .profiler-controls {
-        border-right: 1px solid $buttonBorderColor;
+        border-right: 1px solid $badgeBorderColor;
       }
     }
 
@@ -906,7 +919,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
 
       .profiler-button,
       .profiler-controls {
-        border-left: 1px solid $buttonBorderColor;
+        border-left: 1px solid $badgeBorderColor;
       }
     }
   }
@@ -914,18 +927,21 @@ $zindex: 2147483640; // near 32bit max 2147483647
   .profiler-button,
   .profiler-controls {
     z-index: $zindex;
-    border-bottom: 1px solid $buttonBorderColor;
-    background-color: #fff;
+    border-bottom: 1px solid $badgeBorderColor;
+    background-color: $badgeBackground;
     padding: 3px 10px 3px 12px;
     text-align: right;
     cursor: pointer;
 
-    &:hover { background-color: $subtle; }
-    &.profiler-button-active {
-      background-color: $selectedColor;
-      box-shadow: inset 3px 0 $accentColor;
+    .profiler-number { color: $badgeNumberColor; }
+    .profiler-unit, .profiler-name, .profiler-reqs { color: $badgeMutedColor; }
 
-      .profiler-name { color: $numberColor; }
+    &:hover { background-color: $badgeHoverBackground; }
+    &.profiler-button-active {
+      background-color: $badgeActiveBackground;
+      box-shadow: inset 3px 0 $badgeAccentColor;
+
+      .profiler-name { color: $badgeNumberColor; }
     }
   }
 
@@ -934,15 +950,15 @@ $zindex: 2147483640; // near 32bit max 2147483647
       align-self: center;
       width: 5px;
       height: 5px;
-      border-right: 1.5px solid $mutedColor;
-      border-bottom: 1.5px solid $mutedColor;
+      border-right: 1.5px solid $badgeMutedColor;
+      border-bottom: 1.5px solid $badgeMutedColor;
       transform: translateY(-1px) rotate(45deg);
       margin: 0 2px;
     }
     &[aria-expanded="true"] .profiler-chevron {
       transform: translateY(1px) rotate(225deg);
     }
-    &.profiler-stack-toggle[aria-expanded="true"] { background-color: $subtle; }
+    &.profiler-stack-toggle[aria-expanded="true"] { background-color: $badgeHoverBackground; }
   }
 
   &.profiler-bottom .profiler-totals {
@@ -952,14 +968,14 @@ $zindex: 2147483640; // near 32bit max 2147483647
 
   .profiler-controls {
     padding-block: 4px;
-    color: $textColor;
+    color: $badgeTextColor;
     font-size: 12px;
     font-family: $codeFonts;
     cursor: default;
     text-align: center;
 
     button {
-      border-right: 1px solid $mutedColor;
+      border-right: 1px solid $badgeMutedColor;
       padding-right: 5px;
       margin-right: 5px;
       cursor: pointer;
@@ -983,8 +999,10 @@ $zindex: 2147483640; // near 32bit max 2147483647
     overflow: auto;
     overscroll-behavior: contain;
     max-width: min(800px, 100vw - 100% - 13px);
-    max-height: calc(100vh - 8px);
-    max-height: calc(100dvh - 8px);
+    max-height: calc(100vh - 8px - #{$topOffset});
+    max-height: calc(100dvh - 8px - #{$topOffset});
+    // Lets usePlacement read the offset in pixels.
+    scroll-margin-top: $topOffset;
 
     .profiler-label { max-width: 275px; }
     .profiler-actions { position: sticky; bottom: 0; background: #fff; }
@@ -1005,13 +1023,13 @@ $zindex: 2147483640; // near 32bit max 2147483647
       right: 5px;
       max-width: none;
       width: auto;
-      max-height: calc(100vh - 34px);
-      max-height: calc(100dvh - 34px);
+      max-height: calc(100vh - 34px - #{$topOffset});
+      max-height: calc(100dvh - 34px - #{$topOffset});
     }
     .profiler-popup .profiler-label { max-width: min(275px, 42vw); }
     .profiler-popup-arrow { display: none; }
     .profiler-actions { gap: 4px 10px; }
-    &.profiler-top .profiler-popup { top: 29px; }
+    &.profiler-top .profiler-popup { top: calc(#{$topOffset} + 29px); }
     &.profiler-bottom .profiler-popup { bottom: 29px; }
   }
 
@@ -1030,6 +1048,7 @@ $zindex: 2147483640; // near 32bit max 2147483647
     z-index: $zindex + 3;
     position: fixed;
     inset: min(30px, 3vw);
+    top: calc(#{$topOffset} + min(30px, 3vw));
     border-radius: 9px;
     overflow: auto;
     background-color: #fff;

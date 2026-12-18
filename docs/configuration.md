@@ -35,6 +35,7 @@ Defaults below are for plain Rack unless noted. See the [base configuration](../
 | `auto_inject` | `true` | Insert the script into eligible HTML. Turn off for [header-only access](integrations.md#apis). |
 | `position` | `'top-left'` | Also accepts `'top-right'`, `'bottom-left'` or `'bottom-right'`. |
 | `html_container` | `'body'` | CSS selector for the profiler container's parent. |
+| `css_variables` | `{}` | [Fit the badge to the page](#fitting-the-badge-to-the-page), e.g. below a fixed header. |
 | `start_hidden` | `false` | Hide until toggled. Session preferences override this. |
 | `toggle_shortcut` | `'alt+p'` | Keyboard shortcut, e.g. `'ctrl+shift+p'`. |
 | `collapse_results` | `true` | Show a single badge; click to expand multiple requests. |
@@ -50,6 +51,31 @@ Defaults below are for plain Rack unless noted. See the [base configuration](../
 | `public_origin` | `nil` | Trusted origin for pages with a `<base>` tag. Without one, injection is skipped on these pages. |
 
 For `public_origin`, use the exact browser origin (`'https://app.example'`), an array of allowed origins, or `->(env) { ... }` returning a trusted origin. Never echo untrusted host or forwarded headers.
+
+### Fitting the badge to the page
+
+`css_variables` sets CSS custom properties on the badge's container. They travel with the profiler script, so pages that don't show the profiler carry no extra CSS. Values can refer to the page's own custom properties.
+
+```ruby
+Rack::MiniProfiler.config.css_variables = {
+  top_offset: "var(--header-height)", # keep a fixed header clear
+  z_index: 999, # stay below the header's dropdowns
+  badge_background: "var(--header-background)",
+  badge_color: "var(--header-text)",
+}
+```
+
+| Name | Default | Effect |
+| --- | --- | --- |
+| `top_offset` | `0px` | Space reserved at the top of the viewport. A top badge sits below it, and popups and the SQL view stay clear of it. |
+| `z_index` | near the 32-bit maximum | Stacking order of the badge and everything it opens, apart from modal dialogs. |
+| `badge_background` | `#fff` | Badge background. Hover and selected rows are tinted from it and the accent colour. |
+| `badge_color` | `#1f2530` | Durations and other badge text. |
+| `badge_muted_color` | `#6b7383` | Units, request names and counts. |
+| `badge_border_color` | `#e3e6eb` | Row and edge borders. |
+| `badge_accent_color` | `#4f6b9a` | Selected request bar and row tints. |
+
+Unknown names raise `ArgumentError`.
 
 ## SQL and reports
 

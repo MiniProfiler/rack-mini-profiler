@@ -51,6 +51,25 @@ async function popup(t, settings, setup) {
   return { window, api: window.MiniProfiler, posts, find, key, click };
 }
 
+test('applies known css variables to the badge container and ignores anything else', async t => {
+  const { find } = await popup(t, {
+    ids: 'a', currentId: 'a',
+    cssVariables: JSON.stringify({
+      'top-offset': 'var(--header-offset)', 'z-index': '999', 'badge-color': 7, color: 'red',
+    }),
+  });
+  const { style } = find('.profiler-results');
+  assert.equal(style.getPropertyValue('--mini-profiler-top-offset'), 'var(--header-offset)');
+  assert.equal(style.getPropertyValue('--mini-profiler-z-index'), '999');
+  assert.equal(style.getPropertyValue('--mini-profiler-badge-color'), '');
+  assert.equal(style.getPropertyValue('--mini-profiler-color'), '');
+});
+
+test('ignores malformed css variables', async t => {
+  const { find } = await popup(t, { ids: 'a', currentId: 'a', cssVariables: '{oops' });
+  assert.ok(find('.profiler-results'));
+});
+
 test('sends Rack form data, deduplicates ids, and aggregates completed traces beyond the display limit', async t => {
   const { posts, api, find, window } = await popup(t, {
     ids: 'a,b,a,c', currentId: 'a', maxTraces: '2', collapseResults: 'true', totalSqlCount: 'true',

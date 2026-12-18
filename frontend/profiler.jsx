@@ -78,7 +78,9 @@ function usePlacement(popup, arrow) {
       const target = row.getBoundingClientRect();
       const rowTop = target.top - box.top;
       const height = element.offsetHeight;
-      const top = Math.max(viewportMargin - box.top,
+      // Keep clear of space the host reserves at the top, e.g. a fixed header.
+      const minTop = (parseFloat(getComputedStyle(element).scrollMarginTop) || 0) + viewportMargin;
+      const top = Math.max(minTop - box.top,
         Math.min(rowTop, window.innerHeight - box.top - height - viewportMargin));
       element.style.top = `${top}px`;
       element.style.bottom = 'auto';

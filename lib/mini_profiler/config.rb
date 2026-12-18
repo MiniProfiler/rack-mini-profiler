@@ -67,6 +67,7 @@ module Rack
           @start_hidden = false
           @toggle_shortcut = "alt+p"
           @html_container = "body"
+          @css_variables = {}.freeze
           @position = "top-left"
           @snapshot_hidden_custom_fields = []
           @snapshots_transport_destination_url = nil
@@ -126,7 +127,8 @@ module Rack
                     :show_total_sql_count,
                     :start_hidden,
                     :toggle_shortcut,
-                    :html_container
+                    :html_container,
+                    :css_variables
 
       # snapshot related config
       attr_accessor :snapshot_every_n_requests,
@@ -243,6 +245,27 @@ module Rack
           end
           @public_origin = origin
         end
+      end
+
+      CSS_VARIABLES = %i[
+        top_offset
+        z_index
+        badge_background
+        badge_color
+        badge_muted_color
+        badge_border_color
+        badge_accent_color
+      ].freeze
+
+      undef css_variables=
+      def css_variables=(variables)
+        variables = (variables || {}).to_h.transform_keys(&:to_sym)
+        unknown = variables.keys - CSS_VARIABLES
+        if unknown.any?
+          raise ArgumentError,
+                "unknown css_variables #{unknown.inspect}. Expected #{CSS_VARIABLES.join(", ")}"
+        end
+        @css_variables = variables.transform_values(&:to_s).freeze
       end
 
       def assets_url=(lmbda)

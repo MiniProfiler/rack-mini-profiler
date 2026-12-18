@@ -161,5 +161,27 @@ module Rack
         expect(@config.public_origin).to eq("https://app.example:8443")
       end
     end
+
+    describe "css_variables" do
+      before { @config = MiniProfiler::Config.default }
+
+      it "is empty by default" do
+        expect(@config.css_variables).to eq({})
+      end
+
+      it "accepts known variables, with string or symbol names" do
+        @config.css_variables = { "top_offset" => "var(--header-offset)", :z_index => 999 }
+        expect(@config.css_variables).to eq(top_offset: "var(--header-offset)", z_index: "999")
+      end
+
+      it "rejects unknown variables without changing the current ones" do
+        @config.css_variables = { badge_color: "red" }
+        expect { @config.css_variables = { badge_colour: "red" } }.to raise_error(
+          ArgumentError,
+          /badge_colour/,
+        )
+        expect(@config.css_variables).to eq(badge_color: "red")
+      end
+    end
   end
 end

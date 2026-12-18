@@ -188,6 +188,7 @@ function mount(signal) {
     container = document.createElement('div');
     container.className = `profiler-results profiler-${options.renderHorizontalPosition} profiler-${options.renderVerticalPosition}`;
     if (!options.showControls) container.classList.add('profiler-no-controls');
+    for (const [name, value] of options.cssVariables) container.style.setProperty(name, value);
     if (options.startHidden) container.style.display = 'none';
     attachContainer();
     render(<Profiler ref={profiler} options={options} container={container} />, container);

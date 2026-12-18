@@ -114,6 +114,7 @@ module Rack
           hiddenCustomFields: @config.snapshot_hidden_custom_fields.join(","),
           cspNonce: get_csp_nonce(env, response_headers),
           hotwireTurboDriveSupport: @config.enable_hotwire_turbo_drive_support,
+          cssVariables: css_variables_json,
         }
 
         if include_ids && current && current.page_struct
@@ -321,6 +322,12 @@ module Rack
       end
 
       private
+
+      def css_variables_json
+        variables = @config.css_variables
+        return "" if variables.empty?
+        JSON.generate(variables.to_h { |name, value| [name.to_s.tr("_", "-"), value] })
+      end
 
       def normalized_base_url_path
         base = @config.base_url_path

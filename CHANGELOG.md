@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## Unreleased
+
+- [FEATURE] `config.css_variables` fits the badge to the page: reserve space for a fixed header (`top_offset`), set the stacking order (`z_index`), and set badge colours. The values travel with the profiler script as CSS custom properties, so pages without the profiler carry no extra CSS. See [Fitting the badge to the page](docs/configuration.md#fitting-the-badge-to-the-page).
+
 ## 6.0.0.pre3 - 2026-12-17
 
 - [FIX] `MiniProfiler.pageTransition()` keeps showing Fetch and XHR responses that were still in flight when it was called. Routers often load the next route's data before reporting the transition, so the badge emptied after SPA navigation. Pass `{ cancelPending: true }` to discard them as before.

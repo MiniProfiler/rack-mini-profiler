@@ -418,6 +418,24 @@ describe Rack::MiniProfiler do
       end
     end
 
+    describe "with css variables" do
+      before do
+        Rack::MiniProfiler.config.css_variables = {
+          top_offset: "var(--header-offset)",
+          badge_background: "#fff",
+        }
+      end
+
+      after { Rack::MiniProfiler.config.css_variables = {} }
+
+      it "passes them to the script as escaped JSON with CSS-style names" do
+        get "/html"
+        expect(last_response.body).to include(
+          'data-css-variables="{&quot;top-offset&quot;:&quot;var(--header-offset)&quot;,&quot;badge-background&quot;:&quot;#fff&quot;}"',
+        )
+      end
+    end
+
     describe "with caching re-enabled" do
       before :each do
         Rack::MiniProfiler.config.disable_caching = false

@@ -29,6 +29,24 @@ export function safePath(value) {
   return href.endsWith('/') ? href : `${href}/`;
 }
 
+const cssVariableNames = new Set([
+  'top-offset', 'z-index', 'badge-background', 'badge-color', 'badge-muted-color',
+  'badge-border-color', 'badge-accent-color',
+]);
+
+function readCssVariables(value) {
+  let parsed;
+  try {
+    parsed = JSON.parse(value || '{}');
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object') return [];
+  return Object.entries(parsed)
+    .filter(([name, setting]) => cssVariableNames.has(name) && typeof setting === 'string')
+    .map(([name, setting]) => [`--mini-profiler-${name}`, setting]);
+}
+
 export function readOptions({ dataset: data }) {
   let startHidden = data.startHidden === 'true';
   try {
@@ -59,6 +77,7 @@ export function readOptions({ dataset: data }) {
     flamegraphsSupported: data.flamegraphsSupported === 'true',
     hiddenCustomFields: (data.hiddenCustomFields || '').toLowerCase().split(','),
     hotwireTurboDriveSupport: data.turboPermanent === 'true',
+    cssVariables: readCssVariables(data.cssVariables),
   };
 }
 
