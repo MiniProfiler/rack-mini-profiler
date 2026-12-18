@@ -30,13 +30,13 @@ Gem::Specification.new do |s|
   s.add_development_dependency "rake"
   s.add_development_dependency "rack-test"
   s.add_development_dependency "dalli"
-  s.add_development_dependency "rspec", "~> 3.12.0"
+  s.add_development_dependency "rspec", "~> 3.13.2"
   s.add_development_dependency "redis"
   s.add_development_dependency "stackprof"
   s.add_development_dependency "webpacker"
   s.add_development_dependency "rails", ">= 7.1"
   s.add_development_dependency "sqlite3"
-  s.add_development_dependency "webmock", "3.9.1"
+  s.add_development_dependency "webmock", "5.1.1"
   s.add_development_dependency "rubyzip"
 
   s.require_paths = ["lib"]
