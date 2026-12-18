@@ -87,4 +87,15 @@ RSpec.describe Rack::MiniProfiler::NPlusOneDetector do
     expect(Rack::MiniProfiler::Agent::SqlShape).not_to receive(:parse)
     expect(described_class.detect(page)).to be_nil
   end
+
+  it "keeps plugin and engine call sites distinct despite identical paths inside them" do
+    4.times { query(root, frame: "plugins/alpha/plugin.rb:5:in `call'") }
+    query(root, frame: "plugins/beta/plugin.rb:5:in `call'")
+    query(root, frame: "engines/alpha/lib/query.rb:9:in 'call'")
+    expect(described_class.detect(page)).to be_empty
+    query(root, frame: "plugins/alpha/plugin.rb:5:in `call'")
+    expect(described_class.detect(page)).to eq(
+      [{ queries: [0, 1, 2, 3, 6].map { |i| [root[:id], i] } }],
+    )
+  end
 end

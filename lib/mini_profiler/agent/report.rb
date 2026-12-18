@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "mini_profiler/agent/analysis"
+require "mini_profiler/n_plus_one_detector"
 
 module Rack
   class MiniProfiler
@@ -9,6 +10,11 @@ module Rack
         LIMITS = { "summary" => 3072, "default" => 24_576 }.freeze
         HEADLINE_LIMIT = 512
         TIMERS = "## Timers (self/total ms)"
+        POSSIBLE_N_PLUS_ONE = "## Possible N+1s"
+        SINGLETON_GROUPS = { "summary" => 12, "default" => 24 }.freeze
+        EXPENSIVE_GROUPS = 3
+        MIN_CHAIN_BYTES = 48
+        MIN_SQL_BYTES = 16
 
         def initialize(page, detail:, more: nil)
           @page = page
@@ -16,9 +22,22 @@ module Rack
           @summary = detail == "summary"
           @more = more
           @custom =
-            page[:custom_timing_stats].sort_by { |type, stats| [-stats[:duration], type.to_s] }
+            (page[:custom_timing_stats] || {}).sort_by do |type, stats|
+              [-stats[:duration].to_f, type.to_s]
+            end
           @headline = headline
-          @data = Analysis.new(page[:root], summary: @summary)
+          shapes = {}
+          candidates = NPlusOneDetector.detect(page, parsed_shapes: shapes)
+          @data =
+            Analysis.new(page[:root], summary: @summary, candidates: candidates, shapes: shapes)
+          @notes = +""
+          missing = @data.events.count { |e| e.frames.empty? }
+          if missing > 0
+            @notes << "No application frames for #{missing} of #{@data.events.size} SQL events; showing owning timers.\n"
+          end
+          if candidates.nil? && @data.events.count { |e| !e.cached } >= NPlusOneDetector::THRESHOLD
+            @notes << "N+1 analysis unavailable.\n"
+          end
         end
 
         # Count the exact same chunks we will serve, before committing the HTTP
@@ -124,102 +143,255 @@ module Rack
           label = markdown_text(timer.label)
           suffix = timer.count > 1 ? " #{timer.count}x" : +""
           suffix << " #{ms(timer.elapsed)}/#{ms(timer.total)}"
-          suffix << " (#{ms(timer.sql)} SQL)" if timer.sql > 0
+          details = []
+          if timer.sql_count > 0 || timer.sql > 0
+            details << "SQL #{timer.sql_count}x #{ms(timer.sql)}ms"
+          end
+          timer
+            .custom
+            .sort_by { |type, stats| [-stats[:duration], type] }
+            .each do |type, stats|
+              part = custom_row(type, stats)
+              if limit && details.sum(&:bytesize) + 2 * details.size + part.bytesize > limit / 2
+                details << "…"
+                break
+              end
+              details << part
+            end
+          suffix << " (#{details.join(", ")})" unless details.empty?
           suffix << " [overlap]" if timer.elapsed < 0 || timer.sql > timer.elapsed
-          label = clip(label, limit - suffix.bytesize - 3, tail: true) if limit
+          if limit
+            room = limit - suffix.bytesize - 3
+            return if room < 12
+            label = clip(label, room, tail: true)
+          end
           "- #{label}#{suffix}\n"
         end
 
-        def locations(group, limit)
-          sites = group.sites.sort_by.with_index { |(_, count), i| [-count, i] }
-          if sites.empty?
-            return "  #{clip(markdown_text(group.timer.label), limit - 3, tail: true)}\n"
-          end
+        # Count before escaping or shortening. Different callers can share the same
+        # helper at the top of the stack, and even the same first few frames.
+        def ranked(events)
+          counts = Hash.new(0)
+          events.each { |event| counts[yield(event)] += 1 }
+          counts.sort_by.with_index { |(_, count), i| [-count, i] }
+        end
+
+        def timer_names(events, limit)
+          timers = ranked(events) { |event| event.timer.label }
           output = +""
-          sites.each_with_index do |(site, count), i|
-            break if i > 0 && @summary
-            prefix = !@summary && sites.size > 1 ? "#{count}x " : ""
-            room = limit - output.bytesize - prefix.bytesize - 32
-            text = markdown_text(site)
-            break if i > 0 && text.bytesize > room
-            output << "  #{prefix}#{clip(text, room, tail: true)}\n"
+          reserve = timers.size > 1 ? " (+#{quantity(timers.size, "timer")})".bytesize : 0
+          timers.each_with_index do |(name, count), i|
+            prefix = timers.size > 1 ? "#{count}x " : ""
+            room = limit - output.bytesize - prefix.bytesize - reserve
+            room -= 2 unless i.zero?
+            label = markdown_text(name)
+            if i > 0 && label.bytesize > room
+              output << " (+#{quantity(timers.size - i, "timer")})"
+              break
+            end
+            output << ", " unless i.zero?
+            output << prefix << clip(label, room, tail: true)
           end
-          left = sites.size - output.count("\n")
-          output = "#{output.chomp} (+#{left} #{left == 1 ? "site" : "sites"})\n" if left > 0
           output
         end
 
-        def sql_row(group, limit, index: false)
+        def chain_lines(events, depth, limit, finding: false)
+          return "" if limit < MIN_CHAIN_BYTES
+          chains =
+            ranked(events) { |event| event.frames.empty? ? [event.timer.label] : event.frames }
+          output = +""
+          shown = 0
+          chains.each do |frames, count|
+            break if shown > 0 && (@summary || output.bytesize + 80 > limit)
+            line = finding ? +"    " : +"  "
+            line << "#{count}x " if !@summary && chains.size > 1
+            # These markers can only shrink as we show more of the chain.
+            reserve = 1 # newline
+            reserve += " (+#{quantity(frames.size, "frame")})".bytesize if frames.size > 1
+            reserve += " (+#{quantity(chains.size, "chain")})".bytesize if chains.size > 1
+            previous = nil
+            separator = finding && !@summary ? "\n      " : " > "
+            frames.each_with_index do |frame, i|
+              # Shorten consecutive locations in one file, not the site identity.
+              path, _, location = frame.partition(":")
+              text = markdown_text(path == previous ? ":#{location}" : frame)
+              previous = path
+              room = limit - output.bytesize - line.bytesize - reserve
+              if i == depth || (i > 0 && text.bytesize + separator.bytesize > room)
+                line << " (+#{quantity(frames.size - i, "frame")})"
+                break
+              end
+              line << separator unless i.zero?
+              line << clip(text, room, tail: true)
+            end
+            output << line << "\n"
+            shown += 1
+          end
+          left = chains.size - shown
+          output = "#{output.chomp} (+#{quantity(left, "chain")})\n" if left > 0
+          output
+        end
+
+        def sql_prefix(group)
           prefix = "- q#{group.id} #{group.count}x #{ms(group.elapsed)}ms"
           prefix << " max #{ms(group.max)}ms" if group.count > 1
           prefix << " (#{group.cached} cached)" if group.cached > 0
-          sites = index ? "" : locations(group, limit / 2)
-          room = limit - prefix.bytesize - sites.bytesize - 2
-          label = markdown_text(group.label(compact: @summary || index))
-          if label.bytesize > room && !@summary && !index
-            label = markdown_text(group.label(compact: true))
-          end
-          "#{prefix} #{clip(label, room)}\n#{sites}"
+          prefix
         end
 
-        def row(item, limit)
-          item.is_a?(Analysis::Timer) ? timer_row(item, limit) : sql_row(item, limit)
+        def sql_label(group, compact:)
+          compact ||= @summary
+          label = markdown_text(group.label(compact: compact))
+          label = markdown_text(group.label(compact: true)) if !compact && label.bytesize > 160
+          cap = @summary ? 200 : 400
+          clip(label, cap)
+        end
+
+        def group_caller_depth(group)
+          if @expensive_groups.key?(group)
+            @summary ? 2 : 6
+          elsif @summary
+            1
+          else
+            group.count > 1 ? 4 : 2
+          end
+        end
+
+        def sql_row(group, limit)
+          prefix = sql_prefix(group)
+          room = limit - prefix.bytesize - 2 # space and newline
+          # A long statement must leave room for its source, especially when
+          # packing the final rows into less than the usual per-row budget.
+          label_limit = group.findings.empty? ? room - MIN_CHAIN_BYTES : room / 2
+          return if label_limit < MIN_SQL_BYTES
+          label = clip(sql_label(group, compact: false), label_limit)
+          if group.findings.empty?
+            lines = chain_lines(group.events, group_caller_depth(group), room - label.bytesize)
+          else
+            lines = finding_lines(group, room - label.bytesize)
+            # A subset with omission counts may need more than half the row.
+            unless lines
+              lines = finding_lines(group, room - MIN_SQL_BYTES)
+              return unless lines
+              label = clip(label, room - lines.bytesize)
+            end
+          end
+          "#{prefix} #{label}\n#{lines}"
+        end
+
+        def omitted_findings(count, calls)
+          count.zero? ? "" : "  +#{quantity(count, "finding")}: #{quantity(calls, "call")}\n"
+        end
+
+        # Each selected warning gets its timer and (when recorded) a caller
+        # before we spend the remaining bytes on deeper stacks.
+        def finding_lines(group, limit)
+          other = group.events.reject(&:finding)
+          remainder = other.empty? ? "" : "  Other: #{other.size}x #{ms(other.sum(&:elapsed))}ms\n"
+          left = limit - remainder.bytesize
+          calls = group.count - other.size
+          selected = []
+          stacks = 0
+          group.findings.each_with_index do |finding, i|
+            events = finding.events
+            line = +"  ##{finding.number}"
+            if events.size < group.count
+              line << " #{events.size}x #{ms(finding.elapsed)}ms max #{ms(finding.max)}ms"
+            end
+            line << " in "
+            with_stack = !events.first.frames.empty?
+            reserve = (stacks + (with_stack ? 1 : 0)) * MIN_CHAIN_BYTES
+            reserve += omitted_findings(group.findings.size - i - 1, calls - events.size).bytesize
+            room = left - reserve - line.bytesize - 1
+            break if room < 32
+            line << timer_names(events, [room, @summary ? 144 : 320].min) << "\n"
+            selected << [line, with_stack ? events : nil]
+            stacks += 1 if with_stack
+            calls -= events.size
+            left -= line.bytesize
+          end
+          return if selected.empty?
+          omitted = omitted_findings(group.findings.size - selected.size, calls)
+          left -= omitted.bytesize
+          output = +""
+          selected.each do |line, events|
+            output << line
+            next unless events
+            chains = chain_lines(events, @summary ? 4 : 10, left / stacks, finding: true)
+            output << chains
+            left -= chains.bytesize
+            stacks -= 1
+          end
+          output << omitted << remainder
         end
 
         def compact_report
-          limit = LIMITS.fetch(@detail)
-          soft = @summary ? 512 : 2048
           timers = @data.timers
           groups = @data.groups
-          # Cover both dominant costs and a possible N+1, even if local queries
-          # are individually cheap. Then share the remaining space by impact.
-          priority = [groups.first, timers.first, @data.most_repeated].compact.uniq
-          rest = (timers + groups).sort_by.with_index { |item, i| [-item.elapsed, i] }
+          flagged, ordinary = groups.partition { |group| group.findings.any? }
+          flagged.sort_by! { |group| group.findings.first.number }
+          @expensive_groups = {}.compare_by_identity
+          ordinary.first(EXPENSIVE_GROUPS).each { |group| @expensive_groups[group] = true }
+          singletons = 0
+          useful =
+            ordinary.select do |group|
+              group.count > 1 || (singletons += 1) <= SINGLETON_GROUPS.fetch(@detail)
+            end
+          priority = [flagged.first, timers.first, groups.first, @data.most_repeated].compact
+          rest = (timers + useful).sort_by.with_index { |item, i| [-item.elapsed, i] }
           rows = {}.compare_by_identity
-          # Room for both section headings and both omission counters.
-          remaining = limit - @headline.bytesize - 192
-          priority.each do |item|
-            rows[item] = row(item, soft)
-            remaining -= rows[item].bytesize
+          text = @headline + @notes
+          sections = { POSSIBLE_N_PLUS_ONE => flagged, TIMERS => timers, "## SQL" => ordinary }
+          sections.delete_if { |_, items| items.empty? }
+          # Counts can only shrink. Reserve the widest duration ms can print,
+          # since omitting a subset can change both the sign and precision.
+          remaining = LIMITS.fetch(@detail) - text.bytesize
+          sections.each do |title, items|
+            remaining -=
+              title.bytesize + 2 + omission_lines(title, items, "-999999999999.9").bytesize
           end
+          soft = @summary ? 512 : 2048
           link = @more ? "\nMore: #{@more}\n" : ""
-          link = "" if link.bytesize > remaining
-          remaining -= link.bytesize
-          rest.each do |item|
+          # The first warning and hottest rows take precedence over a long URL.
+          priority << link unless link.empty?
+          (priority + flagged + rest).each do |item|
             next if rows.key?(item)
-            break if remaining < 32
-            entry = row(item, soft)
-            next if entry.bytesize > remaining
+            limit = [remaining, soft].min
+            entry =
+              case item
+              when String
+                item
+              when Analysis::Timer
+                timer_row(item, limit)
+              else
+                sql_row(item, limit)
+              end
+            next if !entry || entry.bytesize > remaining
             rows[item] = entry
             remaining -= entry.bytesize
+            break if remaining < 32
           end
-          # Spend spare space on detail only after the other rows had a chance.
-          rows.each do |item, entry|
-            break if remaining <= 0
-            expanded = row(item, soft + remaining)
-            delta = expanded.bytesize - entry.bytesize
-            next unless delta.positive? && delta <= remaining
-            rows[item] = expanded
-            remaining -= delta
+          sections.each do |title, items|
+            text << "\n#{title}\n"
+            omitted = items.reject { |item| rows.key?(item) }
+            items.each { |item| text << rows[item] if rows.key?(item) }
+            text << omission_lines(title, omitted, ms(omitted.sum(&:elapsed))) unless omitted.empty?
           end
-          text = @headline.dup
-          append_section(text, TIMERS, timers, rows)
-          append_section(text, "## SQL", groups, rows)
-          text << link
+          text << rows.fetch(link, "")
         end
 
-        def append_section(text, title, items, rows)
-          return if items.empty?
-          text << "\n#{title}\n"
-          omitted = items.reject { |item| rows.key?(item) }
-          items.each { |item| text << rows[item] if rows.key?(item) }
-          return if omitted.empty?
-          duration = ms(omitted.sum(&:elapsed))
+        def omission_lines(title, omitted, duration)
+          text = +""
+          if title == POSSIBLE_N_PLUS_ONE
+            findings = omitted.flat_map(&:findings)
+            text << "- #{quantity(findings.size, "more finding")}: #{quantity(findings.sum { |f| f.events.size }, "matching call")}\n"
+          end
           if title == TIMERS
             text << "- #{quantity(omitted.size, "more timer")}: #{duration}ms self\n"
           else
             text << "- #{quantity(omitted.size, "more group")}: #{quantity(omitted.sum(&:count), "call")}, #{duration}ms\n"
           end
+          text
         end
 
         def quantity(count, noun)
@@ -233,6 +405,7 @@ module Rack
           yield(
             "SQL coverage: #{quantity(events.size, "event")}, #{quantity(events.size - missing, "statement")}, #{missing} unavailable\n"
           )
+          yield @notes unless @notes.empty?
           yield "\n#{TIMERS}\n"
           @data.timers.each { |timer| yield timer_row(timer) }
           unless @custom.empty?
@@ -241,17 +414,30 @@ module Rack
           end
           return if events.empty?
           yield "\n## SQL groups\n"
-          @data.groups.each { |group| yield sql_row(group, 512, index: true) }
+          @data.groups.each do |group|
+            yield "#{sql_prefix(group)} #{sql_label(group, compact: true)}\n"
+          end
           yield "\n## SQL events\n"
+          stack_lines = {}.compare_by_identity
           events.each_with_index do |event, i|
             # Start offsets can be slightly negative: the capture clock is
             # quantized to whole milliseconds before subtracting SQL duration.
             offset =
               event.start ? format("%+.1fms", event.start.round(1) + 0.0).sub(".0ms", "ms") : "?"
+            warning = event.finding ? " | Possible N+1 ##{event.finding.number}" : ""
             yield(
-              "### SQL #{i + 1} q#{event.group.id} | #{offset} #{ms(event.elapsed)}ms#{" cached" if event.cached} | #{markdown_text(event.timer.label)}\n"
+              "### SQL #{i + 1} q#{event.group.id} | #{offset} #{ms(event.elapsed)}ms#{" cached" if event.cached} | #{markdown_text(event.timer.label)}#{warning}\n"
             )
-            event.frames.each { |frame| yield "At: #{markdown_text(frame)}\n" }
+            frames = event.frames
+            lines =
+              stack_lines[frames] ||= frames
+                .first(12)
+                .map { |frame| "At: #{markdown_text(frame)}\n" }
+            lines.each { |line| yield line }
+            if frames.size > 12
+              left = frames.size - 12
+              yield "At: … (+#{left} more #{left == 1 ? "frame" : "frames"})\n"
+            end
             yield "\n"
             sql = event.text || "SQL unavailable (redacted or not captured)"
             sql.each_line("\n", chomp: true) do |line|

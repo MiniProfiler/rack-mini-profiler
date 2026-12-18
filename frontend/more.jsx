@@ -279,7 +279,7 @@ function MoreDialog({ page, options, onClose }) {
                         <option value="high">Full SQL</option>
                       </select>
                       <button type="button" class="profiler-action" aria-disabled={busy} onClick={agentReport}>
-                        {detail === 'high' ? 'Download' : 'Preview'}
+                        {detail === 'high' ? 'Download' : 'Show'}
                       </button>
                     </div>
                   </div>

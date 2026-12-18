@@ -91,25 +91,33 @@ For a POST or redirect, open the saved profile from the original response in the
 
 ## Agent reports
 
-To share a profile in an issue or with a coding agent, choose **more → Agent report → Default**, then **Preview** and **Copy Markdown**. Here's part of the report from the screenshot above:
+To share a profile in an issue or with a coding agent, choose **more → Agent report → Default**, show the report and click **Copy Markdown**. Here's part of the report from the screenshot above:
 
 ```text
 GET /books 200 7.6ms | SQL 51x 0.3ms (0 round trips)
 
+## Possible N+1s
+- q2 50x 0.2ms max <0.1ms SELECT name FROM authors WHERE id = ?
+  #1 in books/index > books/_book
+    sample.rb:221 block (3 levels) in Sample#books_page
+      :216 block (2 levels) in Sample#books_page
+      :215 Array#map
+      :215 block in Sample#books_page
+      :214 Sample#books_page
+      :231
+
 ## Timers (self/total ms)
-- books/index > books/_book 50x 7.1/7.1 (0.2 SQL)
+- books/index > books/_book 50x 7.1/7.1 (SQL 50x 0.2ms)
 - request 0.2/7.6
-- Load books 0.1/0.1 (<0.1 SQL)
+- Load books 0.1/0.1 (SQL 1x <0.1ms)
 - books/index 0.1/7.2
 
 ## SQL
-- q2 50x 0.2ms max <0.1ms SELECT name FROM authors WHERE id = ?
-  sample.rb:221
 - q1 1x <0.1ms SELECT title, author_id FROM books ORDER BY id
-  sample.rb:204
+  sample.rb:204 block in Sample#books_page > :203 Sample#books_page > :231
 ```
 
-Timers are ranked by self time. SQL runs inside those timers, so don't add the two together.
+Timers are ranked by self time and show direct SQL plus any custom timing counts and durations. Those timings overlap self time and are never subtracted from it, so don't add them together.
 
 Start the [demo server](#try-it-locally) with `bundle exec rackup -o 127.0.0.1` from `website/`, then compare the two pages in another terminal:
 

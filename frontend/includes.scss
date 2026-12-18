@@ -466,15 +466,26 @@ $badgeActiveBackground: color-mix(in srgb, #{$badgeAccentColor} 10%, #{$badgeBac
     .profiler-more-body { padding: 14px; }
     .profiler-setting {
       justify-content: space-between;
+      align-items: baseline;
       margin-bottom: 10px;
+      // Fixed height and no margin so host page select styles cannot push
+      // the select and its button out of line.
       .profiler-action, select {
         box-sizing: border-box;
+        height: 2.25em;
+        min-height: 0;
+        margin: 0;
         font: inherit;
+        line-height: normal;
         border: 1px solid $buttonBorderColor;
         border-radius: 5px;
         background: #fff;
         color: $textColor;
-        padding: 4px 9px;
+        padding: 0 9px;
+      }
+      .profiler-action {
+        display: inline-flex;
+        align-items: center;
       }
       .profiler-action:hover { background: $subtle; text-decoration: none; }
       .profiler-action[aria-pressed] {

@@ -461,6 +461,63 @@ describe Rack::MiniProfiler do
       expect(response.body).to start_with("GET /books ? ")
     end
 
+    it "reports possible N+1s from stored timers and leaves raw JSON unchanged" do
+      page = described_class::TimerStruct::Page.new(Rack::MockRequest.env_for("/latest"))
+      page[:response_status] = 200
+      page[:has_user_viewed] = true
+      action = page.root.add_child("Executing action: latest")
+      render = action.add_child("Rendering: layouts/application")
+
+      add =
+        lambda do |timer, query, ms|
+          event = timer.add_sql(query, ms, page, nil, true)
+          event[:start_milliseconds] = page[:sql_count]
+        end
+      17.times { |i| add.call(action, "SELECT * FROM books WHERE id = #{i}", 2) }
+      16.times { |i| add.call(render, "SELECT * FROM authors WHERE id = #{i}", 1.5) }
+      5.times { |i| add.call(render, "SELECT * FROM comments WHERE book_id = #{i}", 1) }
+      30.times { |i| add.call(page.root, "SELECT id FROM other_table_#{i}", 0.5) }
+      wide = "SELECT #{(1..20).map { |i| "wide_column_#{i}" }.join(", ")} FROM records WHERE id = ?"
+      add.call(page.root, wide, 80)
+      render.record_time(80)
+      action.record_time(150)
+      page.root.record_time(300)
+      storage.save(page)
+
+      url = "#{results}?id=#{page[:id]}"
+      stored = page.to_storage_json
+      browser = JSON.parse(request(url, xhr).body)
+      expect(browser.fetch("n_plus_one").map { |entry| entry["queries"].size }).to eq([17, 16, 5])
+
+      ["", "&detail=summary"].each do |suffix|
+        response = request("#{url}&format=md#{suffix}")
+        expect_report(response)
+        findings = response.body.partition("## Timers").first
+        expect(findings).to include(
+          "## Possible N+1s",
+          "#1",
+          "#2",
+          "#3",
+          "latest",
+          "layouts/application",
+        )
+        expect(findings).to match(/q1 17x .*FROM books/)
+        expect(findings).to match(/q2 16x .*FROM authors/)
+        expect(findings).to match(/q3 5x .*FROM comments/)
+        expect(response.body).to include("FROM records")
+        expect(response.body).not_to include("wide_column_")
+      end
+
+      high = request("#{url}&format=md&detail=high")
+      expect_report(high)
+      qids = high.body.scan(/^### SQL \d+ (q\d+) /).flatten
+      expect(qids.size).to eq(69)
+      expect(qids.uniq).to eq((1..34).map { |i| "q#{i}" })
+      expect(high.body).to include(wide)
+      expect(JSON.parse(request("#{url}&format=json").body)).not_to have_key("n_plus_one")
+      expect(storage.load(page[:id]).to_storage_json).to eq(stored)
+    end
+
     it "preserves the encoded group and status for redacted snapshots and JSON fallback" do
       config.snapshot_every_n_requests = 1
       config.pre_authorize_cb = ->(env) { env["PATH_INFO"] != "/books" }

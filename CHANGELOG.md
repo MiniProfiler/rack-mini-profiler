@@ -5,6 +5,7 @@
 - [FEATURE] `config.css_variables` fits the badge to the page: reserve space for a fixed header (`top_offset`), set the stacking order (`z_index`), and set badge colours. The values travel with the profiler script as CSS custom properties, so pages without the profiler carry no extra CSS. See [Fitting the badge to the page](docs/configuration.md#fitting-the-badge-to-the-page).
 - [FIX] The page load stays in the badge's request list when later requests reach `max_traces_to_show`; the limit drops the oldest of the other requests instead. [#687](https://github.com/MiniProfiler/rack-mini-profiler/issues/687)
 - [FIX] `?pp=agent` reports leave SQL operators such as `<=`, `<>`, `<@` and `<->` readable instead of escaping the `<`. [#686](https://github.com/MiniProfiler/rack-mini-profiler/issues/686)
+- [FEATURE] Agent reports highlight the popup's possible N+1s, show the timers and Ruby callers behind them, and include SQL and custom timing counts per timer.
 
 ## 6.0.0.pre3 - 2026-12-17
 

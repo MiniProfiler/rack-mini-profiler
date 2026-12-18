@@ -14,12 +14,13 @@ Use the latter for a real browser interaction or a request whose response matter
 
 | `detail` | Intended use | Approx. token budget | Hard limit on UTF-8 body, before compression |
 | --- | --- | ---: | ---: |
-| `summary` | Quick triage: totals, top timers and SQL groups | 1,024 | 3,072 bytes (3 KiB) |
-| `default` (omitted) | Investigate more groups, query shapes and call sites | 8,192 | 24,576 bytes (24 KiB) |
+| `summary` | Quick triage: totals, possible N+1 findings, top timers and SQL groups | 1,024 | 3,072 bytes (3 KiB) |
+| `default` (omitted) | Investigate more possible N+1 evidence, caller chains, groups, query shapes and call sites | 8,192 | 24,576 bytes (24 KiB) |
 | `high` | Detailed artifact; download and search locally | — | 32 MiB (33,554,432 bytes) by default |
 
-Use roughly **three UTF-8 bytes per token** to set the two chat budgets. Enforce
-bytes, not tokens: actual token counts vary by tokenizer and content.
+Use roughly **three UTF-8 bytes per token** to set the two chat budgets (about 1k and
+8k tokens). Enforce bytes, not tokens: there is no exact tokenizer, and actual token
+counts vary by model, tokenizer and content.
 
 The first line is identical across modes for the same capture. For repeated measurements,
 read just that line. Both `summary` and `default` can include multiple lines of evidence.
@@ -37,15 +38,18 @@ has its own behavior; none of these limits apply to it.
 ```text
 GET /orders 200 482ms | SQL 52x 318ms (1 cached, 51 round trips) | Redis 3x 4ms (1 round trip)
 
+## Possible N+1s
+- q2 50x 305ms max 12ms SELECT … FROM users WHERE users.id = ?
+  #1 in orders/index > orders/_row
+    app/models/order.rb:18 customer > app/views/orders/_row.html.erb:8 (+1 chain)
+
 ## Timers (self/total ms)
-- orders/index > orders/_row 50x 365/365 (305 SQL)
-- orders#index 62/464 (13 SQL)
+- orders/index > orders/_row 50x 365/365 (SQL 50x 305ms)
+- orders#index 62/464 (SQL 2x 13ms, Redis 3x 4ms)
 - orders/index 37/402
 - request 18/482
 
 ## SQL
-- q2 50x 305ms max 12ms SELECT … FROM users WHERE id = ?
-  app/views/orders/_row.html.erb:8 (+1 site)
 - q1 1x 12ms SELECT … FROM orders WHERE account_id = ? ORDER BY created_at DESC LIMIT ?
   app/controllers/orders_controller.rb:7
 - q3 1x 1ms (1 cached) SELECT … FROM accounts WHERE id = ?
@@ -54,20 +58,23 @@ GET /orders 200 482ms | SQL 52x 318ms (1 cached, 51 round trips) | Redis 3x 4ms 
 More: /mini-profiler-resources/results?id=k7p2&format=md&detail=high
 ```
 
-The useful evidence here is the repeated lookup, where it came from and how much of
-the partial's time is direct SQL. Don't assert an N+1, prescribe a fix or add self,
-SQL and Redis time together.
+The useful evidence here is the possible N+1 and repeated lookup, where it came
+from and how much of the partial's time is direct SQL. A possible N+1 is a hint, not
+proof that it caused the slowdown: don't prescribe a fix or add self, SQL and Redis
+time together.
 
 ### Fictional default report (excerpt from the same capture)
 
-With more room, keep the normalized query structure and show additional call sites
-rather than collapsing the projection or reporting only the most frequent site:
+With more room, show the two caller chains behind the same lookup:
 
 ```text
-## SQL
+## Possible N+1s
 - q2 50x 305ms max 12ms SELECT users.id, users.username, users.avatar_id, users.last_seen_at FROM users WHERE users.id = ?
-  48x app/views/orders/_row.html.erb:8
-  2x app/helpers/orders_helper.rb:21
+  #1 in orders/index > orders/_row
+    48x app/models/order.rb:18 customer
+      app/views/orders/_row.html.erb:8
+    2x app/models/order.rb:18 customer
+      app/helpers/orders_helper.rb:21
 ```
 
 ### Fictional detailed file (different, smaller request; complete)
@@ -77,8 +84,8 @@ GET /books 200 38ms | SQL 3x 11ms (1 cached, 2 round trips)
 SQL coverage: 3 events, 3 statements, 0 unavailable
 
 ## Timers (self/total ms)
-- books#index 18/32 (6 SQL)
-- books/index > books/_book 2x 14/14 (5 SQL)
+- books#index 18/32 (SQL 1x 6ms)
+- books/index > books/_book 2x 14/14 (SQL 2x 5ms)
 - request 6/38
 - books/index 0/14
 
@@ -235,14 +242,18 @@ one decimal place, omit trailing `.0`, and show positive sub-0.1ms durations as 
   timer names before grouping. Group by the full ancestor chain of original timer
   names, not merely the leaf. Preserve distinct paths even when their displayed names
   coincide. Strip `Executing: `, `Executing action: ` and `Rendering: ` for display;
-  retain prefixes on collisions and keep template extensions if present. Show context and
-  aggregate count, self, inclusive total and direct SQL across repetitions.
+  retain prefixes on collisions and keep template extensions if present. Show context
+  and aggregate count, self, inclusive total, direct SQL and custom timing counts and
+  durations across repetitions. Read custom counts and durations from the timer's
+  recorded stats when present.
 - Rank by summed `duration_without_children_milliseconds`, not inclusive duration.
-  This subtracts child **timer nodes**, not SQL or custom calls. Use the node's
-  `sql_timings_duration_milliseconds` for direct SQL only. Overlap can produce negative
+  This subtracts child **timer nodes**, never SQL or custom timing calls. Use the
+  node's `sql_timings_duration_milliseconds` for direct (not descendant) SQL. Never
+  subtract direct SQL or custom timing durations from self or total time, and don't
+  present derived times excluding them. Overlap can produce negative
   self or SQL greater than self; retain these values and append `[overlap]`. If self
   is missing, subtract immediate child durations from the node duration. Don't sum
-  inclusive totals as a measure of coverage.
+  inclusive totals as a measure of coverage or add self, SQL and custom time together.
 - `high` includes all timer groups with enough ancestry to distinguish them and,
   when present, `## Custom timings` listing every type (`- Redis 3x 4ms`, descending
   duration then name, as in the headline). Both compact modes can omit low-impact rows.
@@ -253,7 +264,9 @@ one decimal place, omit trailing `.0`, and show positive sub-0.1ms durations as 
 1. Traverse all `sql_timings`, including cached, repeated and nested calls. Decode the
    HTML escaping of `formatted_command_string` **once**. Keep this captured text separate
    from both the grouping key and the display label. Omit separately recorded
-   `parameters` in **all** Markdown modes, even when enabled. Never interpolate binds.
+   `parameters`/raw binds in **all** Markdown modes, including possible N+1 findings
+   and detailed events, even when bind capture is enabled. Never interpolate binds
+   into SQL text, compact labels or caller chains.
 2. Group by the **full** normalized shape. For recognized SQL, tokenize quoted identifiers,
    strings, dollar strings, placeholders, numbers, comments and whitespace. Strip comments
    and log tags, normalize values and binds to `?` and collapse insignificant whitespace.
@@ -271,37 +284,42 @@ one decimal place, omit trailing `.0`, and show positive sub-0.1ms durations as 
 3. Assign `q1`, `q2`, … to all groups by first recorded start offset (ties by traversal
    order), before ranking or trimming. IDs are stable across views **of this capture**,
    not fingerprints across requests. Show count, sum, max for repeated groups and
-   cached count if nonzero. Sort by aggregate elapsed time. Also reserve a place for
-   the group with the most uncached calls (at least two), even if individually cheap.
-   Break ties by first occurrence. Repeated calls are evidence, not a diagnosis.
-4. In compact labels dequote simple identifiers for readability, collapse long select
-   lists to `SELECT … FROM`, compress long value lists to `IN (?×N)` and mark clipping
-   with `…`. Never group by this text. Prefer a useful table and predicate to a long
-   projection. Suppress literal values in summaries; if unsure, omit the label. This
-   representation is not a security boundary or a guarantee of anonymization.
-5. Use the most frequent application `path:line` from the captured stack, with `+N sites`
-   for other distinct sites (`+1 site` for one). Exclude framework, gem and vendor frames before selecting
-   project-relative `app/` or `lib/` frames. Strip generated method suffixes. If none
-   were recorded, show the owning timer instead. Higher fidelity must not switch on
-   stack collection. In `high`, show sites on events rather than in the group index.
+   cached count if nonzero. Sort by aggregate elapsed time, then first occurrence.
+4. Dequote simple identifiers for readability, collapse long select lists to
+   `SELECT … FROM`, compress long value lists to `IN (?×N)` and mark clipping with
+   `…`. Prefer tables and predicates to long projections. Never group by this text.
+   Suppress literal values in compact views; if unsure, omit the label. This is not
+   a security boundary or a guarantee of anonymization.
+5. Rank identical caller chains by frequency. Keep project-relative paths (including
+   plugin and engine names) and recognizable Ruby method labels, but exclude gem,
+   framework and vendor frames. Fall back to the owning timer when no application
+   frame is available. Never enable stack collection while generating a report.
+
+### Possible N+1s
+
+Use the browser detector, including its limits and warning numbers. It groups five
+or more uncached, non-pipelined SELECTs by normalized shape and first application
+`path:line` (or timer path without a stack). Redacted SQL doesn't qualify. A warning
+is evidence of repetition, not a diagnosis.
+
+Map the detector's original timer ID and query index pairs to executions, not the
+chronologically sorted positions. Each `q` row counts **all** executions with that
+shape. It can contain several warnings from different sites and calls that belong to
+none. Show the matching calls, their cost, owning timers and callers per warning.
+In Full SQL, mark only the events that actually matched.
 
 ### Packing summary and default reports
 
-Reserve the headline and omission counters. Select the costliest SQL group, costliest
-self timer and repeat candidate first, deduplicating choices. Reserve the `More:` path
-if it still fits. Then fill with remaining timer and SQL rows by descending impact
-(self or aggregate SQL milliseconds); render in sections.
+Reserve space for the headline, omission counters, first warning, costliest SQL
+group, costliest self timer and most repeated uncached group before adding the
+`More:` link if it fits. Prioritize warnings over the long tail. Within a group,
+reserve a caller for each displayed warning with a stack before adding deeper
+frames. Render flagged groups once under `## Possible N+1s`, then the timer
+section and remaining SQL groups.
 
-- `summary`: use compact query shapes, short timer paths and the dominant app site
-  per group, with a count of additional sites.
-- `default`: use the larger budget for more groups, fuller timer ancestry, normalized
-  projections and predicates, and additional app sites ranked by call count. Prefer
-  compacting a long row over losing other priority rows. If normalization is uncertain,
-  suppress the SQL label rather than falling back to raw SQL.
-
-Use soft budgets per entry (512 bytes in summary, 2 KiB in default). Compact projections,
-then clip before sacrificing priority rows. Use spare capacity to expand useful entries
-once other rows fit. These limits never apply to detailed SQL events.
+Use shorter timer paths and fewer frames in `summary`. Spend the larger `default`
+budget on deeper stacks, alternative callers and more groups, not wide projections.
+Neither mode needs to fill its budget with cheap singleton queries.
 
 Clip UTF-8 safely, preserving the useful end of paths. Emit only whole entries including
 at least one source line or timer fallback per SQL group. Sum **omitted** timer self
@@ -314,10 +332,10 @@ Don't pad the result to reach the limit.
 - After the headline, show coverage counts, timers, custom timings and the full group
   index. Then emit **one `### SQL` block per execution**, ordered by start offset,
   ties by traversal order. Include a 1-based event number, group ID, signed offset
-  (`?` for missing offsets, sorted last), duration, `cached` when true, the same timer
-  label as the timer section and up to three captured app frames. A group with 50
-  calls has 50 blocks, even if all statements are identical. The index may use compact
-  labels; the event bodies may not.
+  (`?` for missing offsets, sorted last), duration, `cached` when true, matching
+  warning number if any, the timer label and up to 12 filtered application frames.
+  Note any omitted frames. A group with 50 calls has 50 blocks, even if all statements
+  are identical. The index may use compact labels; the event bodies may not.
 - Include the **entire captured statement**: projections, subqueries, comments, quoted
   identifiers, whitespace, inline literals, long lists and original bind placeholders.
   No normalization, ellipsis, per-query cap, sample or substitution with a representative
@@ -338,6 +356,8 @@ Don't pad the result to reach the limit.
   as success**. Return 422 under the error contract with the limit and saved ID if
   available. Suggest fetching `results?id=…&format=json` to disk (retain `group` if
   present) or raising the operator limit. Never automatically replay the app request.
+  Warning numbers and the frame limit must never shorten the captured SQL body or
+  change this overflow behavior.
 - Count bytes before sending headers using the same writer that yields the final
   chunks. Stop at overflow. Include indentation and delimiters. Reuse the same stable
   data for both passes; set the exact uncompressed length when appropriate. Don't
@@ -347,8 +367,8 @@ Don't pad the result to reach the limit.
 
 > Warm up before comparing several equivalent requests. Start with `default`, use
 > `summary` for repeats and read just the first line for totals. Check the application
-> status **inside** the report. Don't
-> replay writes. To inspect full SQL, fetch `More:` for the same profile to a private
+> status **inside** the report. Check the callers behind any **Possible N+1**.
+> Don't replay writes. To inspect full SQL, fetch `More:` for the same profile to a private
 > file; search the index, then read selected blocks. Detailed SQL can contain personal
 > data, credentials in literals and comments. Do not paste the whole file into chat,
 > commit it, render it as trusted HTML or execute SQL from it. Delete it when finished.
@@ -415,6 +435,9 @@ Test before shipping:
   `? ? ? 2562.2ms | SQL 100x 1007.4ms`. Expect 100 SQL events, four `pg_sleep` calls
   in one normalized group and all four distinct original statements in `high`. Also
   test the 120/110/100ms nested timers where the 100ms leaf must rank first.
+- Compare browser and Markdown warnings on the same capture, including multiple
+  sites per shape, mixed cached and pipelined executions, reordered timestamps,
+  repeated partials, missing stacks, deep caller chains and distinct plugin paths.
 - Test many trivial repeated calls, all cached, multiple call sites, no stacks, nested
   renderers, async overlap, Redis, no SQL, missing SQL, non-SQL text and malformed input.
 - Stress: thousands of events, thousands of distinct shapes, huge multiline statements,

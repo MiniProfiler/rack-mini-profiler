@@ -41,7 +41,7 @@ The popup and shared results group consecutive leaf steps with the same name and
 
 Click the hidden SQL count to reveal other trivial steps, the summary SQL count to see all statements, or a row's SQL count to highlight its queries.
 
-**Possible N+1** flags at least five similar uncached SELECTs from one application call site, falling back to the timing path when no application frame is available. Click the warning to highlight those queries. Check the call site before changing the code: some repetitions are intentional. The check skips redacted SQL and queries marked as pipelined by the `pg` patch. Browser analysis skips oversized traces without affecting the raw capture or [Markdown report](agent-reports.md).
+**Possible N+1** flags at least five similar uncached SELECTs from one application call site, falling back to the timing path when no application frame is available. Click the warning to highlight those queries. Check the call site before changing the code: some repetitions are intentional. The check skips redacted SQL and queries marked as pipelined by the `pg` patch. Browser warnings and [Markdown reports](agent-reports.md) use the same detector and warning numbering; skipped oversized traces do not affect the raw capture.
 
 ## Round trips and PostgreSQL timing
 

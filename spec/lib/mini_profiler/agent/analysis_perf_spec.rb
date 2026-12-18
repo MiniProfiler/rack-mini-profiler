@@ -332,4 +332,84 @@ RSpec.describe "Agent analysis performance and equivalence" do
       )
     end
   end
+
+  describe "application stacks and browser findings" do
+    let(:analysis_class) { Rack::MiniProfiler::Agent::Analysis }
+    let(:page) { Rack::MiniProfiler::TimerStruct::Page.new(Rack::MockRequest.env_for("/books")) }
+
+    it "keeps plugin paths and recognizable Ruby labels but not generated or unsafe suffixes" do
+      trace = <<~TRACE
+        /gems/active_record/lib/base.rb:1
+        /usr/lib/ruby/4.0/net/http.rb:3
+        /srv/project/plugins/billing/plugin.rb:7:in `install'
+        engines/search/lib/indexer.rb:12:in 'block (2 levels) in Search::Indexer#find'
+        app/views/books/index.html.erb:3:in `_app_views_books_index_html_erb___1234567890_1234567890'
+        app/models/book.rb:14:in `find' 0xdeadbeef suffix
+        app/models/book.rb:15:in `block in #<Class:0xdeadbeef>#find'
+        app/models/book.rb:16:in `#{"x" * 300}'
+      TRACE
+      expect(analysis_class.first_frame(trace)).to eq("plugins/billing/plugin.rb:7")
+      expect(analysis_class.frames(trace, labels: true)).to eq(
+        [
+          "plugins/billing/plugin.rb:7 install",
+          "engines/search/lib/indexer.rb:12 block (2 levels) in Search::Indexer#find",
+          "app/views/books/index.html.erb:3",
+          "app/models/book.rb:14",
+          "app/models/book.rb:15",
+          "app/models/book.rb:16",
+        ],
+      )
+    end
+
+    it "maps browser refs across timers before sorting, excluding cached and pipelined calls" do
+      a = page.root.add_child("a")
+      b = page.root.add_child("b")
+      7.times do |i|
+        timer = i.even? ? a : b
+        event =
+          timer.add_sql("SELECT * FROM authors WHERE id = #{i}", i, page, nil, true, false, i == 5)
+        event[:pipelined] = true if i == 6
+        event[:stack_trace_snippet] = "app/models/book.rb:10:in `find'"
+        event[:start_milliseconds] = 7 - i
+      end
+      saved = Rack::MiniProfiler::TimerStruct::Page.from_storage_json(page.to_storage_json)
+      [page, saved].each do |capture|
+        candidates = Rack::MiniProfiler::NPlusOneDetector.detect(capture)
+        analysis = analysis_class.new(capture[:root], candidates: candidates)
+        finding = analysis.findings.fetch(0)
+        expect(finding.events.map(&:elapsed)).to eq([0, 2, 4, 1, 3])
+        expect([finding.elapsed, finding.max]).to eq([10, 4])
+        expect(analysis.events.map { |e| e.finding&.number }).to eq([nil, nil, 1, 1, 1, 1, 1])
+        expect(analysis.groups.first.count).to eq(7)
+      end
+    end
+
+    it "rejects missing or mixed refs without renumbering subsequent findings" do
+      %w[a b].each { |table| page.root.add_sql("SELECT * FROM #{table}", 1, page, nil, true) }
+      id = page.root[:id]
+      candidates = [
+        { queries: [[id, 99]] },
+        { queries: [[id, 0], [id, 1]] },
+        { queries: [[id, 1]] },
+      ]
+      analysis = analysis_class.new(page.root, candidates: candidates)
+      expect(analysis.findings.map(&:number)).to eq([3])
+    end
+
+    it "sums direct custom command counts across repeated timers, including legacy stats" do
+      page.root.add_custom(:redis, 2, page, commands: 5)
+      2.times do
+        child = page.root.add_child("partial")
+        child.add_custom(:redis, 1, page)
+        child[:custom_timing_stats][:redis].delete(:count)
+      end
+      saved = Rack::MiniProfiler::TimerStruct::Page.from_storage_json(page.to_storage_json)
+      [page, saved].each do |capture|
+        timers = analysis_class.new(capture[:root]).timers
+        expect(timers.map { |t| t.custom["redis"] }).to eq(
+          [{ count: 5, duration: 2 }, { count: 2, duration: 2 }],
+        )
+      end
+    end
+  end
 end

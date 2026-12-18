@@ -9,28 +9,30 @@ module Rack
       # Both live timers and restored pages expose their fields through []. Never
       # follow parent pointers or change the page (MemoryStore shares the object).
       class Analysis
-        Timer = Struct.new(:path, :label, :count, :elapsed, :total, :sql)
-        Event = Struct.new(:timer, :start, :elapsed, :cached, :text, :frames, :group)
+        Timer = Struct.new(:path, :label, :count, :elapsed, :total, :sql, :sql_count, :custom)
+        Finding = Struct.new(:number, :events, :elapsed, :max)
+        Event =
+          Struct.new(:timer, :start, :elapsed, :cached, :text, :frames, :group, :finding, :site)
         Group =
           Struct.new(
             :id,
             :shape,
             :arities,
-            :timer,
             :count,
             :cached,
             :elapsed,
             :max,
-            :sites,
             :unavailable,
+            :events,
+            :findings,
           ) do
             def add(event, sizes)
               event.group = self
+              events << event
               self.count += 1
               self.cached += 1 if event.cached
               self.elapsed += event.elapsed
               self.max = event.elapsed if event.elapsed > max
-              sites[event.frames.first] += 1 unless event.frames.empty?
               i = 0
               while i < sizes.size
                 size = sizes[i]
@@ -52,9 +54,10 @@ module Rack
 
         EMPTY_ARRAY = [].freeze
 
-        attr_reader :timers, :events, :groups
+        attr_reader :timers, :events, :groups, :findings
 
-        def initialize(root, summary: false)
+        def initialize(root, summary: false, candidates: nil, shapes: {})
+          @ref_events = {} if candidates&.any?
           @events = []
           @by_path = {}
           @frames_cache = {}
@@ -67,7 +70,9 @@ module Rack
           unless sorted_events?(@events)
             @events = @events.sort_by.with_index { |e, i| [e.start || Float::INFINITY, i] }
           end
-          @groups = group_events
+          @groups = group_events(shapes)
+          @findings = @ref_events ? build_findings(candidates) : EMPTY_ARRAY
+          @ref_events = nil
         end
 
         def most_repeated
@@ -94,9 +99,14 @@ module Rack
           CGI.unescapeHTML("&AMP;") == "&AMP;" && CGI.unescapeHTML("&aMp;") == "&aMp;" &&
             CGI.unescapeHTML("&nbsp;") == "&nbsp;"
 
-        LIBRARY_FRAME = %r{(?:\A|/)(?:gems|vendor|mini_profiler|ruby/\d+\.\d+)/}
+        LIBRARY_FRAME =
+          %r{(?:\A|/)(?:gems|vendor|mini_profiler|site_ruby|vendor_ruby|ruby/\d+\.\d+)/}
+        PLUGIN_FRAME = %r{(?:\A|/)((?:plugins|engines)/[^/:]+/[^:]+:\d+)}
         APP_FRAME = %r{(?:\A|/)((?:app|lib|config)/[^:]+:\d+)}
         TOPLEVEL_FRAME = %r{\A([^/:]+\.rb:\d+)}
+        # Ruby 3.3 uses a backtick; newer Rubies may include the class/module.
+        METHOD_LABEL =
+          /:in [`']((?:block(?: \(\d+ levels\))? in )?(?:\w+(?:::\w+)*[.#])?[a-zA-Z_]\w*[!?=]?)'\z/
 
         def self.decode_sql(text)
           utf8 = Agent.utf8(text)
@@ -109,36 +119,47 @@ module Rack
           end
         end
 
+        # Keep detector and missing-statement identity independent of method names.
+        def self.site(line)
+          return if line.match?(LIBRARY_FRAME)
+          line[PLUGIN_FRAME, 1] || line[APP_FRAME, 1] || line[TOPLEVEL_FRAME, 1]
+        end
+
         def self.first_frame(trace)
           Agent
             .utf8(trace)
             .each_line do |line|
-              next if line.match?(LIBRARY_FRAME)
-              frame = line[APP_FRAME, 1] || line[TOPLEVEL_FRAME, 1]
+              frame = site(line)
               return frame if frame
             end
           nil
         end
 
-        def self.frames(trace, limit: 3)
+        def self.frames(trace, limit: nil, labels: false)
           frames = []
           Agent
             .utf8(trace)
-            .each_line do |line|
-              next if line.match?(LIBRARY_FRAME)
-              # Rails strips its root. Also accept application-relative filenames
-              # from Rack apps with custom backtrace filters (e.g. sample.rb:42).
-              frame = line[APP_FRAME, 1] || line[TOPLEVEL_FRAME, 1]
-              frames << frame if frame && !frames.include?(frame)
-              break if frames.size == limit
+            .each_line(chomp: true) do |line|
+              next unless (frame = site(line))
+              frame = labeled_frame(frame, line) if labels
+              frames << frame unless frames.last == frame
+              break if limit && frames.size >= limit
             end
           frames
         end
 
+        def self.labeled_frame(site, line)
+          label = line[METHOD_LABEL, 1]
+          return site unless label && label.bytesize <= 80
+          return site if label.match?(/_app_views_|_erb__|0x[0-9a-fA-F]{4,}/)
+          "#{site} #{label}"
+        end
+        private_class_method :site, :labeled_frame
+
         private
 
         def visit(node, path)
-          timer = @by_path[path] ||= Timer.new(path, nil, 0, 0.0, 0.0, 0.0)
+          timer = @by_path[path] ||= Timer.new(path, nil, 0, 0.0, 0.0, 0.0, 0, {})
           children = node[:children] || []
           duration = node[:duration_milliseconds].to_f
           timer.count += 1
@@ -147,34 +168,53 @@ module Rack
             node[:duration_without_children_milliseconds] ||
               duration - children.sum { |child| child[:duration_milliseconds].to_f }
           timer.sql += node[:sql_timings_duration_milliseconds].to_f
+          add_custom_stats(timer, node)
 
-          node[:sql_timings]&.each do |sql|
-            attrs =
-              if Hash === sql
-                sql
-              elsif sql.respond_to?(:attributes)
-                sql.attributes
-              else
-                sql
-              end
+          sql_timings = node[:sql_timings]
+          timer.sql_count += sql_timings.size if sql_timings
+          # The browser references each timer's *original* SQL indices, not the
+          # order in which events appear in the chronological report.
+          if @ref_events && (id = node[:id]) && sql_timings
+            # A duplicate ID makes references to this timer ambiguous.
+            @ref_events[id] = @ref_events.key?(id) ? nil : []
+            refs = @ref_events[id]
+          end
+          sql_timings&.each do |sql|
+            attrs = Hash === sql || !sql.respond_to?(:attributes) ? sql : sql.attributes
             raw_text = attrs[:formatted_command_string]
             text = raw_text ? (@decoded_cache[raw_text] ||= Analysis.decode_sql(raw_text)) : nil
             trace = attrs[:stack_trace_snippet]
-            frames = trace ? (@frames_cache[trace] ||= Analysis.frames(trace)) : EMPTY_ARRAY
-            @events << Event.new(
-              timer,
-              attrs[:start_milliseconds],
-              attrs[:duration_milliseconds].to_f,
-              attrs[:cached],
-              text,
-              frames,
-            )
+            frames =
+              trace ? (@frames_cache[trace] ||= Analysis.frames(trace, labels: true)) : EMPTY_ARRAY
+            site = Analysis.first_frame(trace) unless raw_text || !trace
+            event =
+              Event.new(
+                timer,
+                attrs[:start_milliseconds],
+                attrs[:duration_milliseconds].to_f,
+                attrs[:cached],
+                text,
+                frames,
+                nil,
+                nil,
+                site,
+              )
+            @events << event
+            refs << event if refs
           end
           children.each do |child|
             name = Agent.utf8(child[:name])
             # Our Net::HTTP patch records request.path, including its query.
             name = name.partition("?").first.partition("#").first if name.start_with?("Net::HTTP ")
             visit(child, path + [name])
+          end
+        end
+
+        def add_custom_stats(timer, node)
+          node[:custom_timing_stats]&.each do |type, stats|
+            entry = timer.custom[Agent.utf8(type)] ||= { count: 0, duration: 0.0 }
+            entry[:count] += stats[:count] || node[:custom_timings]&.dig(type)&.size || 0
+            entry[:duration] += stats[:duration].to_f
           end
         end
 
@@ -210,14 +250,14 @@ module Rack
           true
         end
 
-        def group_events
+        def group_events(shapes)
           all_groups = []
           sql_groups = {}
           unparsed_groups = {}
           unavailable_groups = {}
-          shapes = Hash.new { |cache, text| cache[text] = SqlShape.parse(text) }
           events.each do |event|
-            shape = shapes[event.text] if event.text
+            shape =
+              shapes.fetch(event.text) { |text| shapes[text] = SqlShape.parse(text) } if event.text
             if shape
               bucket = sql_groups
               key = shape.key
@@ -226,7 +266,7 @@ module Rack
               key = event.text
             else
               bucket = unavailable_groups
-              key = event.frames.first || event.timer.path
+              key = event.site || event.timer.path
             end
             group = bucket[key]
             unless group
@@ -235,13 +275,13 @@ module Rack
                   all_groups.size + 1,
                   shape,
                   [],
-                  event.timer,
                   0,
                   0,
                   0.0,
                   0.0,
-                  Hash.new(0),
                   event.text.nil?,
+                  [],
+                  @ref_events ? [] : EMPTY_ARRAY,
                 )
               bucket[key] = group
               all_groups << group
@@ -249,6 +289,23 @@ module Rack
             group.add(event, shape ? shape.arities : EMPTY_ARRAY)
           end
           all_groups.sort_by! { |g| [-g.elapsed, g.id] }
+        end
+
+        def build_findings(candidates)
+          candidates.filter_map.with_index do |candidate, index|
+            refs = candidate[:queries]
+            matches = refs.map { |id, i| @ref_events[id]&.at(i) if i.is_a?(Integer) && i >= 0 }
+            group = matches.first&.group
+            next unless group && refs.uniq.size == refs.size
+            unless matches.all? { |event| event && !event.finding && event.group.equal?(group) }
+              next
+            end
+            finding =
+              Finding.new(index + 1, matches, matches.sum(&:elapsed), matches.map(&:elapsed).max)
+            matches.each { |event| event.finding = finding }
+            group.findings << finding
+            finding
+          end
         end
       end
 

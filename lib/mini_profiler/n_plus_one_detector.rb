@@ -2,7 +2,7 @@
 
 module Rack
   class MiniProfiler
-    # Browser hints only. References point into each timer's original SQL array,
+    # Browser and Markdown hints reference each timer's original SQL array,
     # not a time-sorted list or the (potentially shared) parent_timing_id field.
     class NPlusOneDetector
       THRESHOLD = 5
@@ -11,27 +11,32 @@ module Rack
       MAX_FIELD_BYTES = 32 * 1024
       MAX_DEPTH = 128
 
-      def self.detect(page)
+      def self.detect(page, parsed_shapes: nil)
         count = page[:sql_count]
         return if count && count - page[:cached_sql_count].to_i < THRESHOLD
 
         require "mini_profiler/agent/analysis"
-        new.detect(page[:root])
+        new.detect(page[:root], parsed_shapes: parsed_shapes)
       rescue StandardError
         # Optional analysis must never prevent viewing a recording.
         nil
       end
 
-      def detect(root)
+      def detect(root, parsed_shapes: nil)
         @groups = {}
         @group_list = []
         @shapes =
           Hash.new do |cache, text|
-            cache[text] = Agent::SqlShape.parse(
-              Agent::Analysis.decode_sql(text),
-              only: "SELECT",
-              key_only: true,
-            )
+            # Markdown needs full shapes later. Reuse parsed SELECTs there,
+            # but keep the browser's faster key-only path.
+            sql = Agent::Analysis.decode_sql(text)
+            if parsed_shapes
+              shape = Agent::SqlShape.parse(sql, only: "SELECT")
+              parsed_shapes[sql] = shape if shape
+              cache[text] = shape&.key
+            else
+              cache[text] = Agent::SqlShape.key(sql, only: "SELECT")
+            end
           end
         @first_frames =
           Hash.new { |cache, trace| cache[trace] = Agent::Analysis.first_frame(trace) }
