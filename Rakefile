@@ -46,7 +46,55 @@ end
 
 # Enhance Bundler's build task so install, build:checksum and release use the
 # same freshly compiled assets. Installing the packaged gem does not need Node.
-task build: :update_asset_version
+task build: %i[update_asset_version normalize_gem_file_modes]
+
+# RubyGems installs files with the modes stored in the package, so a checkout
+# made under a restrictive umask (e.g. 077) would ship files that only the
+# installing user can read.
+task :normalize_gem_file_modes do
+  Bundler::GemHelper.instance.gemspec.files.each do |path|
+    mode = File.stat(path).mode & 0o7777
+    File.chmod(mode | 0o444, path) if mode & 0o444 != 0o444
+  end
+end
+
+Rake::Task["build"].enhance { Rake::Task["verify_gem"].invoke }
+
+desc "Check the built gem's files are tracked by git and readable by everyone"
+task :verify_gem do
+  require "rubygems/package"
+  require "zlib"
+
+  spec = Bundler::GemHelper.instance.gemspec
+  path = File.join("pkg", "#{spec.full_name}.gem")
+  tracked = `git ls-files -z`.split("\0")
+  raise "git ls-files failed" unless $?.success?
+
+  entries = {}
+  File.open(path, "rb") do |io|
+    gem_tar = Gem::Package::TarReader.new(io)
+    gem_tar.seek("data.tar.gz") do |data|
+      Zlib::GzipReader.wrap(data) do |gz|
+        files = Gem::Package::TarReader.new(gz)
+        files.each { |entry| entries[entry.full_name] = entry.header.mode & 0o7777 if entry.file? }
+      end
+    end
+  end
+
+  errors = []
+  errors << "#{path} has no files" if entries.empty?
+  %w[lib/html/includes.js lib/html/includes.css lib/mini_profiler/asset_version.rb].each do |asset|
+    errors << "missing #{asset}" unless entries.key?(asset)
+  end
+  entries.each do |name, mode|
+    if mode & 0o444 != 0o444
+      errors << format("%s is mode %04o; it must be world-readable", name, mode)
+    end
+    errors << "#{name} is not tracked by git" unless tracked.include?(name)
+  end
+  abort "Refusing to use #{path}:\n  #{errors.join("\n  ")}" if errors.any?
+  puts "Verified #{path}: #{entries.size} files, all tracked and world-readable."
+end
 
 file "node_modules/.package-lock.json" => %w[package.json package-lock.json] do
   sh "npm", "ci", "--include=dev"
