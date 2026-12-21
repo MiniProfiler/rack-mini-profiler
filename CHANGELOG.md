@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 6.0.0.pre5 - 2026-12-21
+
+- [FEATURE] The SQL queries view marks each query behind a possible N+1 warning with a tag such as `N+1 #2 3 / 12`, giving the finding and the query's position in it, and highlights the rows.
+- [FIX] Package every gem file as world-readable. Some earlier releases shipped files readable only by the installing user, causing `LoadError: Permission denied` when an app runs as a different user from the one that installed its gems.
+- [BREAKING CHANGE] Since 6.0.0.pre1, `window.MiniProfiler.getClientTimings` is removed, and `getClientTimingByName` expects an object with a `timings` array. It throws for `null` or other values instead of returning an empty timing.
+
 ## 6.0.0.pre4 - 2026-12-18
 
 - [FEATURE] `?pp=agent` reports now lead with the same possible N+1 warnings as the popup. Each warning shows the owning timers and Ruby callers, with up to ten application frames per caller chain in the default report. Timer rows include SQL and custom timing counts and durations. See [Agent reports](docs/agent-reports.md).
