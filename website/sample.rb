@@ -110,7 +110,7 @@ Rack::MiniProfiler.config.show_total_sql_count = true
 Rack::MiniProfiler.config.skip_paths = %w[/demo.css /demo.js /favicon.ico]
 Rack::MiniProfiler.config.backtrace_remove = "#{__dir__}/"
 Rack::MiniProfiler.config.backtrace_includes = [/^sample\.rb:/]
-Rack::MiniProfiler.config.backtrace_ignores = [/\bbooks_query\b/]
+Rack::MiniProfiler.config.backtrace_ignores = [/\bbooks_query\b/, /[`'#]query'/]
 Rack::MiniProfiler.config.snapshot_hidden_custom_fields += ["application Version"]
 Rack::MiniProfiler.config.storage_failure = ->(e) { puts e }
 
@@ -284,6 +284,24 @@ class Sample < Sinatra::Base
     halt 503, "Start PostgreSQL locally or set BOOKS_PG_URL and restart the playground."
   rescue RedisClient::ConnectionError
     halt 503, "Check BOOKS_REDIS_URL or unset it and restart the playground."
+  end
+
+  # Two simulated N+1s that interleave: each topic looks up its author, then its category.
+  get "/ajax/n_plus_one" do
+    topics =
+      Rack::MiniProfiler.step("Load topics") do
+        query("SELECT id, user_id, category_id FROM topics ORDER BY bumped_at DESC LIMIT 12", 6)
+        (1..12).map { |id| [id, id % 5 + 1, id % 3 + 1] }
+      end
+    Rack::MiniProfiler.step("topics/index") do
+      topics.each do |_id, user_id, category_id|
+        Rack::MiniProfiler.step("topics/_topic") do
+          query("SELECT username FROM users WHERE id = #{user_id}", 2)
+          query("SELECT name FROM categories WHERE id = #{category_id}", 1)
+        end
+      end
+    end
+    JSON.generate(topics: topics.size)
   end
 
   get "/test_flamegraph" do

@@ -180,6 +180,14 @@ test('shared report warnings target matching queries across groups and reset on 
   const { document } = await loadProfiler(t, { page, setup(window) { window.scrollBy = () => {}; } });
   const warnings = document.querySelectorAll('.profiler-n-plus-one');
   assert.equal(warnings.length, 2);
+  // The two findings interleave, so each row is tagged with its own finding and position.
+  warnings[0].click();
+  await tick();
+  assert.deepEqual(texts(document, '.profiler-n-plus-one-tag [aria-hidden]').slice(0, 4),
+    ['N+1 #1 1 / 5', 'N+1 #2 1 / 5', 'N+1 #1 2 / 5', 'N+1 #2 2 / 5']);
+  assert.equal(document.querySelector('.profiler-n-plus-one-tag .profiler-visually-hidden').textContent,
+    'Possible N+1 #1, query 1 of 5');
+  assert.equal(document.querySelectorAll('.profiler-n-plus-one-query').length, 10);
   for (const [index, warning] of warnings.entries()) {
     warning.click();
     await tick();
@@ -189,6 +197,19 @@ test('shared report warnings target matching queries across groups and reset on 
   document.querySelector('.profiler-all-sql').click();
   await tick();
   assert.equal(document.querySelector('.profiler-query-highlight'), null);
+});
+
+test('N+1 tags count only the queries shown, even with missing references or duplicate timer IDs', async t => {
+  const step = (id, i) => ({ id, name: 'books/_book', duration_milliseconds: 1, start_milliseconds: i,
+    sql_timings: [{ start_milliseconds: i, duration_milliseconds: 1 }] });
+  const page = makePage({ has_sql_timings: true, sql_count: 3,
+    root: { children: [step('dup', 0), step('dup', 1), step('other', 2)] },
+    n_plus_one: [{ queries: [['dup', 0], ['missing', 0], ['other', 0], ['other', 0]] }],
+  });
+  const { document } = await loadProfiler(t, { page, setup(window) { window.scrollBy = () => {}; } });
+  document.querySelector('.profiler-n-plus-one').click();
+  await tick();
+  assert.deepEqual(texts(document, '.profiler-n-plus-one-tag [aria-hidden]'), ['N+1 1 / 3', 'N+1 2 / 3', 'N+1 3 / 3']);
 });
 
 test('client timings summarize the load as phases and milestones before listing every event', async t => {

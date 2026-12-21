@@ -57,11 +57,12 @@ body {
 #demo input { position: absolute; opacity: 0; margin: 0; }
 #demo label:has(:checked) { color: var(--blue); background: white; border-radius: 5px; box-shadow: 0 1px 3px #24365825; }
 #demo label:has(:focus-visible) { outline: 2px solid var(--blue); }
-#demo .requests { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 18px 0; }
+#demo .requests { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 18px 0; }
 #demo .requests button { text-align: left; padding: 15px; font-size: 15px; font-weight: 650; }
 #demo .requests svg { display: block; width: 21px; height: 21px; margin-bottom: 10px; }
-#demo .requests button:first-child svg { stroke: #00866f; }
-#demo .requests button:last-child svg { stroke: #c44a36; }
+#demo .requests [data-path$="/unread"] svg { stroke: #00866f; }
+#demo .requests [data-path$="/n_plus_one"] svg { stroke: #b45309; }
+#demo .requests [data-path$="/slow"] svg { stroke: #c44a36; }
 #demo small { display: block; color: var(--muted); font: 400 13px/1.6 system-ui, sans-serif; }
 #demo .batch { border-top: 1px solid #e9edf4; padding-top: 16px; flex-wrap: wrap; }
 #demo .batch strong { margin-right: auto; font-weight: 550; }
@@ -88,6 +89,10 @@ body {
 /* Leave space for the expanded profiler while sending requests. */
 @media (min-width: 1080px) {
   #demo { margin-left: max(340px, (100% - 848px) / 2); }
+}
+
+@media (max-width: 820px) {
+  #demo .requests { grid-template-columns: repeat(2, 1fr); }
 }
 
 @media (max-width: 640px) {

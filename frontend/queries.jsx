@@ -177,7 +177,40 @@ function useHighlightObserver(container, full, active) {
   }, [active]);
 }
 
-function QueryRow({ query, deferHighlight, observeHighlight }) {
+// Number each N+1 finding's queries in list order. Members of different
+// findings can interleave, so every row carries its own tag.
+// Count only the rows actually shown so a malformed recording (a missing
+// query or a duplicated timer ID) can't produce "6 / 5" or repeated positions.
+function nPlusOneFindings(page, queries) {
+  const findings = page.n_plus_one ?? [];
+  const byKey = new Map();
+  findings.forEach(({ queries: members }, index) => {
+    const finding = { number: findings.length > 1 ? index + 1 : null, count: 0 };
+    for (const [id, position] of members) {
+      const key = `${id}:${position}`;
+      if (!byKey.has(key)) byKey.set(key, finding);
+    }
+  });
+  const rows = new Map();
+  for (const query of queries) {
+    const finding = byKey.get(query.query_key);
+    if (finding) rows.set(query, { finding, position: ++finding.count });
+  }
+  return rows;
+}
+
+function NPlusOneTag({ finding: { finding: { number, count }, position } }) {
+  const name = `N+1${number ? ` #${number}` : ''}`;
+  const description = `Possible ${name}, query ${position} of ${count}`;
+  return (
+    <div class="profiler-n-plus-one-tag" title={description}>
+      <span class="profiler-visually-hidden">{description}</span>
+      <span aria-hidden="true"><span class="profiler-n-plus-one-name">{name}</span> {position} / {count}</span>
+    </div>
+  );
+}
+
+function QueryRow({ query, finding, deferHighlight, observeHighlight }) {
   const command = useMemo(
     () => query.formatted_command_string && decodeCommand(query.formatted_command_string),
     [query.formatted_command_string],
@@ -201,8 +234,10 @@ function QueryRow({ query, deferHighlight, observeHighlight }) {
     ? `first result fetched: ${query.first_fetch_duration_milliseconds}ms`
     : undefined;
   return (
-    <tr class={query.row_class} data-timing-id={query.parent_timing_id} data-query-key={query.query_key}>
+    <tr class={[query.row_class, finding && 'profiler-n-plus-one-query'].filter(Boolean).join(' ') || undefined}
+      data-timing-id={query.parent_timing_id} data-query-key={query.query_key}>
       <td class="profiler-info">
+        {finding && <NPlusOneTag finding={finding} />}
         <div>{breakAfterSlashes(query.parent_timing_name)}</div>
         <div class="profiler-number">
           <span class="profiler-unit">T+</span>{formatDuration(query.start_milliseconds)} <span class="profiler-unit">ms</span>
@@ -263,14 +298,15 @@ function Gap({ gap }) {
   );
 }
 
-function QueryChunk({ queries, start, end, deferHighlight, observeHighlight }) {
+function QueryChunk({ queries, findings, start, end, deferHighlight, observeHighlight }) {
   const rows = [];
   for (let i = start; i < end; i++) {
     const query = queries[i];
     rows.push(
       <Fragment key={query.query_key}>
         <Gap gap={query.prevGap} />
-        <QueryRow query={query} deferHighlight={deferHighlight} observeHighlight={observeHighlight} />
+        <QueryRow query={query} finding={findings.get(query)}
+          deferHighlight={deferHighlight} observeHighlight={observeHighlight} />
         {query.nextGap && <Gap gap={query.nextGap} />}
       </Fragment>
     );
@@ -283,6 +319,7 @@ export function Queries({ page, full, selection, onClose }) {
   const tbody = useRef(null);
   const highlightState = useRef({ selection: null, queries: null, scrolled: false, scannedRows: 0, highlighted: [] });
   const queries = useMemo(() => getSqlTimings(page.root), [page.root]);
+  const findings = useMemo(() => nPlusOneFindings(page, queries), [page.n_plus_one, queries]);
   const [showTrivial, setShowTrivial] = useState(false);
   const deferHighlight = queries.length > HIGHLIGHT_LIMIT;
   const observeHighlight = useHighlightObserver(container, full, deferHighlight);
@@ -294,13 +331,13 @@ export function Queries({ page, full, selection, onClose }) {
     for (let start = 0; start < queries.length; ) {
       const end = Math.min(queries.length, start + (start === 0 ? INITIAL_ROWS : CHUNK_ROWS));
       list.push(
-        <QueryChunk key={start} queries={queries} start={start} end={end}
+        <QueryChunk key={start} queries={queries} findings={findings} start={start} end={end}
           deferHighlight={deferHighlight} observeHighlight={observeHighlight} />
       );
       start = end;
     }
     return list;
-  }, [queries, deferHighlight, observeHighlight]);
+  }, [queries, findings, deferHighlight, observeHighlight]);
 
   const [progress, setProgress] = useState(() => ({
     queries,

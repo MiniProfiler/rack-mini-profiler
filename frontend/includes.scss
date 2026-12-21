@@ -6,6 +6,10 @@ $mutedColor: #6b7383;
 $subtle: #f6f7f9;
 $selectedColor: #edf1f7;
 $underlineColor: #c5cad3;
+// Possible N+1 findings, in the summary and the query list.
+$nPlusOneBackground: #fff5df;
+$nPlusOneColor: #894100;
+$nPlusOneRule: #e08a00;
 $normalFonts: system-ui, sans-serif;
 $codeFonts: ui-monospace, Consolas, monospace;
 $zindex: 2147483640; // near 32bit max 2147483647
@@ -368,11 +372,11 @@ $badgeActiveBackground: color-mix(in srgb, #{$badgeAccentColor} 10%, #{$badgeBac
     box-sizing: border-box;
     width: 100%;
     padding: 5px 10px;
-    background: #fff5df;
-    color: #894100;
+    background: $nPlusOneBackground;
+    color: $nPlusOneColor;
     overflow-wrap: anywhere;
     text-decoration: none;
-    &:hover { color: #894100; text-decoration: underline; }
+    &:hover { color: $nPlusOneColor; text-decoration: underline; }
     strong { font-weight: 500; }
   }
   .profiler-timings-summary {
@@ -653,6 +657,35 @@ $badgeActiveBackground: color-mix(in srgb, #{$badgeAccentColor} 10%, #{$badgeBac
     @media (prefers-reduced-motion: no-preference) {
       .profiler-query-highlight > td:first-child {
         animation: profiler-query-marker 650ms ease-out;
+      }
+    }
+
+    // Slow-query tints below still take precedence over the background.
+    tr.profiler-n-plus-one-query {
+      background-color: $nPlusOneBackground;
+      border-bottom-color: #f6e2b8;
+      > td:first-child { box-shadow: inset 5px 0 $nPlusOneRule; }
+      // A selected finding darkens its rule rather than turning it blue.
+      &.profiler-query-highlight > td:first-child {
+        box-shadow: inset 5px 0 $nPlusOneColor;
+        @media (prefers-reduced-motion: no-preference) {
+          animation-name: profiler-n-plus-one-marker;
+        }
+      }
+    }
+    .profiler-info .profiler-n-plus-one-tag {
+      color: $nPlusOneColor;
+      font-weight: 500;
+      .profiler-n-plus-one-name {
+        display: inline-block;
+        white-space: nowrap;
+        margin-right: 2px;
+        padding: 1px 6px;
+        border-radius: 4px;
+        background: $nPlusOneColor;
+        color: #fff;
+        font-size: 11px;
+        font-weight: 600;
       }
     }
 
@@ -1168,6 +1201,11 @@ $badgeActiveBackground: color-mix(in srgb, #{$badgeAccentColor} 10%, #{$badgeBac
       }
     }
   }
+}
+
+@keyframes profiler-n-plus-one-marker {
+  0%, 20% { box-shadow: inset 9px 0 $nPlusOneColor; }
+  100% { box-shadow: inset 5px 0 $nPlusOneColor; }
 }
 
 @keyframes profiler-query-marker {
