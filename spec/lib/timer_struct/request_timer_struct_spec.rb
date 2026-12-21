@@ -53,7 +53,7 @@ describe Rack::MiniProfiler::TimerStruct::Request do
 
     req = described_class.new("step", page, nil)
     expect(req.start).to eq(now)
-    expect(req.start_ms).to eq((now * 1000).to_i - page[:started])
+    expect(req.start_ms).to eq(25.0)
   end
 
   it "has a false HasSqlTimings attribute" do

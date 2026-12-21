@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { safePath } from './options.js';
 import { CopyButton } from './queries.jsx';
+import { fetchSettings, request } from './settings.js';
 
 const reports = [
   ['trace-exceptions', 'Trace exceptions'],
@@ -26,17 +27,6 @@ function reportUrl(page, settings) {
   if (url.origin !== location.origin) return;
   url.searchParams.delete(settings.parameter);
   return url;
-}
-
-function request(url, signal, action, body) {
-  const headers = {};
-  if (body) headers['X-Requested-With'] = 'XMLHttpRequest';
-  if (action) headers['X-Rack-Mini-Profiler'] = action;
-  if (action === 'flamegraph') headers.Accept = 'application/vnd.rack-mini-profiler+json';
-  return fetch(url, {
-    method: body ? 'POST' : 'GET', body, headers, signal,
-    mode: 'same-origin', redirect: 'error', cache: 'no-store',
-  });
 }
 
 function Flamegraph({ graph, path }) {
@@ -135,10 +125,7 @@ function MoreDialog({ page, options, onClose }) {
 
   function loadSettings(change) {
     return run(async signal => {
-      const response = await request(`${path}settings`, signal, null, change && new URLSearchParams(change));
-      if (!response.ok) throw new Error();
-      const data = await response.json();
-      if (typeof data.enabled !== 'boolean' || !data.parameter) throw new Error();
+      const data = await fetchSettings(path, signal, change);
       setSettings(previous => ({ ...previous, ...data }));
     }, change ? 'Could not save this setting. Try again.' : 'Could not load profiler settings.');
   }

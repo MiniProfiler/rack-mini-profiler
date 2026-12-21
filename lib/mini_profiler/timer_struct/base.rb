@@ -39,6 +39,14 @@ module Rack
         def as_json(options = nil)
           @attributes.as_json(options)
         end
+
+        private
+
+        # Keep microseconds: whole milliseconds put fast queries out of order
+        # and made some appear to start before the request.
+        def elapsed_milliseconds(page, now = Process.clock_gettime(Process::CLOCK_MONOTONIC))
+          (now * 1000 - page[:started]).round(3)
+        end
       end
     end
   end

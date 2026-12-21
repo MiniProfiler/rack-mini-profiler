@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## Unreleased
+
+- [CHANGED] The SQL queries view is titled **SQL** instead of **SQL & backtrace** when a profile has no backtraces. If they are turned off for the session, the header says so and can turn them on for new requests.
+- [FIX] Record start times with sub-millisecond precision. Fast queries could be listed out of order or show a negative start such as `T+-0.0 ms`.
+
 ## 6.0.0.pre5 - 2026-12-21
 
 - [FEATURE] The SQL queries view marks each query behind a possible N+1 warning with a tag such as `N+1 #2 3 / 12`, giving the finding and the query's position in it, and highlights the rows.

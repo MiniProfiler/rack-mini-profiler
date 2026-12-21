@@ -199,7 +199,7 @@ Rack::MiniProfiler.config.show_total_sql_count = true
 
 ### Session settings
 
-Open **•••** (more options) to change profiling and SQL backtraces for future requests. Turn backtraces off to keep SQL timings without capturing stacks. **Normal** filters frames; **Full** keeps them all. Both respect `backtrace_threshold_ms`.
+Open **•••** (more options) to change profiling and SQL backtraces for future requests. Turn backtraces off to keep SQL timings without capturing stacks. **Normal** filters frames; **Full** keeps them all. Both respect `backtrace_threshold_ms`. When backtraces are off, you can also turn them on from the header of the SQL queries view.
 
 Use `?pp=skip` for one request, `?pp=disable` for the session or `?pp=enable` to turn profiling back on. Session settings can't override `config.enabled = false`.
 

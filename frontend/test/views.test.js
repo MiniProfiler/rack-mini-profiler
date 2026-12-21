@@ -316,6 +316,66 @@ test('renders SQL before a long backtrace and copies just the decoded SQL or cap
   assert.equal(sql.textContent, 'Selected');
 });
 
+const sqlPage = trace => makePage({
+  has_sql_timings: true,
+  root: { sql_timings: [{
+    formatted_command_string: 'SELECT 1', stack_trace_snippet: trace, start_milliseconds: 1, duration_milliseconds: 2,
+  }] },
+});
+
+// Serves the settings endpoint, recording each request's body (null for a read).
+async function sqlHeader(t, { page = sqlPage(), url, ...initial } = {}) {
+  const calls = [];
+  const server = { enabled: true, backtrace: 'none', parameter: 'pp', fail: false, ...initial };
+  const { document } = await loadProfiler(t, { page, url, setup(w) {
+    w.fetch = async (target, { body }) => {
+      assert.equal(target, 'https://example.test/mini-profiler-resources/settings');
+      calls.push(body ? body.toString() : null);
+      if (server.fail) return new Response('', { status: 500 });
+      Object.assign(server, Object.fromEntries(body || []));
+      return Response.json(server);
+    };
+  } });
+  const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+  // Without animation frames, Preact falls back to a timer to run effects.
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const header = document.querySelector('.profiler-queries th.ta-left');
+  const click = async () => {
+    header.querySelector('button').click();
+    await settle();
+  };
+  return { calls, server, header, click };
+}
+
+test('SQL header turns backtraces on for new requests, undoes it and retries a failed save', async t => {
+  const { calls, server, header, click } = await sqlHeader(t);
+  assert.equal(header.textContent, 'SQLBacktraces off · Turn on');
+  server.fail = true;
+  await click();
+  assert.equal(header.textContent, 'SQLCould not turn on backtraces · Retry');
+  server.fail = false;
+  await click();
+  assert.equal(header.textContent, 'SQLBacktraces on for new requests · Undo');
+  await click();
+  assert.equal(header.textContent, 'SQLBacktraces off · Turn on');
+  assert.deepEqual(calls, [null, 'backtrace=normal', 'backtrace=normal', 'backtrace=none']);
+});
+
+test('SQL header only offers backtraces when the session setting explains why they are missing', async t => {
+  const captured = await sqlHeader(t, { page: sqlPage('app.rb:1') });
+  assert.equal(captured.header.textContent, 'SQL & backtrace');
+  assert.deepEqual(captured.calls, []);
+  // Filtered, below the duration threshold, or recorded before turning them on.
+  for (const state of [{ backtrace: 'normal' }, { enabled: false }, { fail: true }]) {
+    const { calls, header } = await sqlHeader(t, state);
+    assert.equal(header.textContent, 'SQL');
+    assert.deepEqual(calls, [null]);
+  }
+  const snapshot = await sqlHeader(t, { url: 'https://example.test/results?id=a&group=GET+%2F' });
+  assert.equal(snapshot.header.textContent, 'SQL');
+  assert.deepEqual(snapshot.calls, []);
+});
+
 test('shared frames expand independently and copying a folded trace includes every frame', async t => {
   const traces = ['first', 'second', 'third'].map(site => `${site}\r\n${markup}\r\nb\r\nc\r\n`);
   const sql_timings = traces.map((stack_trace_snippet, i) => ({

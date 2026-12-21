@@ -27,6 +27,21 @@ describe Rack::MiniProfiler::TimerStruct::Sql do
     end
   end
 
+  it "keeps sub-millisecond start times so fast queries stay in order after the request starts" do
+    now = 1000.0004
+    clock_travel(now) { @page = Rack::MiniProfiler::TimerStruct::Page.new({}) }
+    starts =
+      [0.1, 0.3, 0.7].map do |finish|
+        clock_travel(now + finish / 1000) do
+          described_class.new("SELECT 1", 0.05, @page, nil, nil, true)[:start_milliseconds]
+        end
+      end
+
+    [0.05, 0.25, 0.65].zip(starts) do |expected, start|
+      expect(start).to be_within(0.002).of(expected)
+    end
+  end
+
   describe "backtrace" do
     it "has a snippet" do
       sql = Rack::MiniProfiler::TimerStruct::Sql.new("SELECT * FROM users", 200, @page, nil)

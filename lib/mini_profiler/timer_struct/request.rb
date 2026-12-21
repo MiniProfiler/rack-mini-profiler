@@ -12,7 +12,7 @@ module Rack
 
         def initialize(name, page, parent)
           now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-          start_millis = (now * 1000).to_i - page[:started]
+          start_millis = elapsed_milliseconds(page, now)
           depth = parent ? parent.depth + 1 : 0
           super(
             id: MiniProfiler.generate_id,

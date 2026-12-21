@@ -225,7 +225,7 @@ module Rack
         def initialize(env)
           timer_id = MiniProfiler.generate_id
           started_at = (Time.now.to_f * 1000).to_i
-          started = (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).to_i
+          started = (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).round(3)
           machine_name = env_string(env, "SERVER_NAME")
           page_name = page_name(env)
           super(

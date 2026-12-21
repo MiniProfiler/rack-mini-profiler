@@ -237,9 +237,7 @@ module Rack
 
           @parent = parent
           @page = page
-          start_millis =
-            ((Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1000).to_i - page[:started]) -
-              duration_ms
+          start_millis = elapsed_milliseconds(page) - duration_ms
           super(
             execute_type: 3, # TODO
             formatted_command_string: query ? escape_sql(query) : nil,

@@ -1,6 +1,7 @@
 import { Fragment, options } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { formatDuration } from './format.js';
+import { fetchSettings } from './settings.js';
 import { decodeCommand, formatParameters, getSqlTimings, renderExecuteType } from './sql.js';
 
 const keywords = new Set(`
@@ -314,12 +315,58 @@ function QueryChunk({ queries, findings, start, end, deferHighlight, observeHigh
   return rows;
 }
 
-export function Queries({ page, full, selection, onClose }) {
+// Traces can also be missing because of the duration threshold or the app's
+// filters, so only offer to turn them on once we know the setting is off.
+function BacktraceSetting({ path }) {
+  const [enabled, setEnabled] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchSettings(path, controller.signal).then(settings => {
+      if (!controller.signal.aborted && settings.enabled && settings.backtrace === 'none') setEnabled(false);
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [path]);
+
+  // Closing the queries doesn't abort a save the user asked for.
+  async function toggle() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const settings = await fetchSettings(path, undefined, { backtrace: enabled ? 'none' : 'normal' });
+      setEnabled(settings.backtrace !== 'none');
+      setFailed(false);
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (enabled === null) return null;
+  const message = failed ? `Could not turn ${enabled ? 'off' : 'on'} backtraces`
+    : enabled ? 'Backtraces on for new requests' : 'Backtraces off';
+  return (
+    <span class="profiler-backtrace-setting">
+      <span role="status" data-failed={failed || undefined}>{message}</span>
+      {' · '}
+      <button type="button" class="profiler-action" aria-disabled={busy} onClick={toggle}>
+        {failed ? 'Retry' : enabled ? 'Undo' : 'Turn on'}
+      </button>
+    </span>
+  );
+}
+
+// `settingsPath` is omitted when session settings don't affect the recording.
+export function Queries({ page, full, selection, settingsPath, onClose }) {
   const container = useRef(null);
   const tbody = useRef(null);
   const highlightState = useRef({ selection: null, queries: null, scrolled: false, scannedRows: 0, highlighted: [] });
   const queries = useMemo(() => getSqlTimings(page.root), [page.root]);
   const findings = useMemo(() => nPlusOneFindings(page, queries), [page.n_plus_one, queries]);
+  const hasBacktraces = useMemo(() => queries.some(query => query.stack_trace_snippet), [queries]);
   const [showTrivial, setShowTrivial] = useState(false);
   const deferHighlight = queries.length > HIGHLIGHT_LIMIT;
   const observeHighlight = useHighlightObserver(container, full, deferHighlight);
@@ -442,7 +489,8 @@ export function Queries({ page, full, selection, onClose }) {
             <tr>
               <th class="ta-right" title="Step, start time, query type, duration and records">Step &amp; timing</th>
               <th class="ta-left">
-                SQL &amp; backtrace
+                {hasBacktraces ? 'SQL & backtrace' : 'SQL'}
+                {!hasBacktraces && queries.length > 0 && settingsPath && <BacktraceSetting path={settingsPath} />}
                 {!full && (
                   <button type="button" class="profiler-action profiler-close" aria-label="Close SQL queries"
                     title="Close" onClick={onClose}>×</button>
