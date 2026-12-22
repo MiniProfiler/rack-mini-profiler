@@ -57,7 +57,7 @@ body {
 #demo input { position: absolute; opacity: 0; margin: 0; }
 #demo label:has(:checked) { color: var(--blue); background: white; border-radius: 5px; box-shadow: 0 1px 3px #24365825; }
 #demo label:has(:focus-visible) { outline: 2px solid var(--blue); }
-#demo .requests { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 18px 0; }
+#demo .requests { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 18px 0; }
 #demo .requests button { text-align: left; padding: 15px; font-size: 15px; font-weight: 650; }
 #demo .requests svg { display: block; width: 21px; height: 21px; margin-bottom: 10px; }
 #demo .requests [data-path$="/unread"] svg { stroke: #00866f; }

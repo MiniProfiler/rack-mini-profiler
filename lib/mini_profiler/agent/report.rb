@@ -104,8 +104,15 @@ module Rack
           count ? " (#{quantity(count, "round trip")})" : ""
         end
 
+        def hit_counts(stats)
+          return "" unless stats[:hits]
+          misses = stats[:misses].to_i
+          " (#{quantity(stats[:hits], "hit")}, #{misses} #{misses == 1 ? "miss" : "misses"})"
+        end
+
         def custom_row(type, stats)
-          "#{markdown_text(type)} #{stats[:count]}x #{ms(stats[:duration])}ms#{trips(stats[:round_trips])}"
+          "#{markdown_text(type)} #{stats[:count]}x #{ms(stats[:duration])}ms" \
+            "#{trips(stats[:round_trips])}#{hit_counts(stats)}"
         end
 
         def headline

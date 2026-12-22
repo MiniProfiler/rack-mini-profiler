@@ -72,6 +72,8 @@ module Rack
             count
             duration
             round_trips
+            hits
+            misses
             redirect_count
             timings
           ].each_with_object({}.compare_by_identity) { |sym, map| map[sym] = true }.freeze

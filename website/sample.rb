@@ -9,6 +9,9 @@ require "pg"
 require "patches/db/pg"
 require "redis_client"
 require "mini_profiler/redis_middleware"
+require "active_support"
+require "active_support/cache"
+require "mini_profiler/cache_timings"
 
 class SampleStorage < Rack::MiniProfiler::MemoryStore
   def initialize(args)
@@ -167,6 +170,44 @@ class Sample < Sinatra::Base
       query("SELECT id, name FROM categories ORDER BY name", 8)
     end
     JSON.generate(topics: 20)
+  end
+
+  # A real ActiveSupport store with a simulated network hop. Entries expire, so
+  # repeating the request shows misses, then hits.
+  class DemoCache < ActiveSupport::Cache::MemoryStore
+    private
+
+    def read_entry(...)
+      sleep 0.001
+      super
+    end
+
+    def write_entry(...)
+      sleep 0.001
+      super
+    end
+  end
+  CACHE = DemoCache.new(expires_in: 10)
+
+  # In a Rails app the profiler's railtie does this.
+  Rack::MiniProfiler::CacheTimings::EVENTS.each do |event|
+    ActiveSupport::Notifications.monotonic_subscribe(event) do |_, start, finish, _, payload|
+      Rack::MiniProfiler::CacheTimings.record((finish - start) * 1000, payload)
+    end
+  end
+
+  get "/ajax/cached" do
+    Rack::MiniProfiler.step("topics/index") do
+      (1..8).each do |id|
+        Rack::MiniProfiler.step("topics/_card") do
+          CACHE.fetch("topic-card/#{id}") do
+            query("SELECT title FROM topics WHERE id = #{id}", 4)
+            "Topic #{id}"
+          end
+        end
+      end
+    end
+    JSON.generate(topics: 8)
   end
 
   get "/ajax/slow" do

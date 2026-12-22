@@ -88,6 +88,9 @@ describe "Rack::MiniProfilerRails performance optimizations" do
 
         Rack::MiniProfilerRails.initialize!(app)
 
+        Rack::MiniProfiler::CacheTimings::EVENTS.each do |event|
+          expect(Rack::MiniProfilerRails).to have_received(:subscribe).with(event)
+        end
         expect(Rack::MiniProfiler.config.backtrace_includes).to eq([%r{\A/?(app|config|lib|test)}])
 
         regex = Rack::MiniProfiler.config.backtrace_includes.first

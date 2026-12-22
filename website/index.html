@@ -46,6 +46,10 @@
             <svg aria-hidden="true" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>
             Latest topics<small>3 SQL + 1 Redis · ~50 ms</small>
           </button>
+          <button data-path="/ajax/cached">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
+            Rails cache<small>Misses, then hits for 10 s</small>
+          </button>
           <button data-path="/ajax/n_plus_one">
             <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v1a4 4 0 0 1-4 4H3"/></svg>
             N+1 queries<small>1 + 2 × 12 SQL · ~42 ms</small>
@@ -78,7 +82,7 @@
       <p>Compare SQLite queries: <a href="/books">N+1 (51 queries)</a> or <a href="/books/preloaded">preloaded (2 queries)</a>.</p>
       <p>Compare PostgreSQL round trips: <a href="/books/sequential">sequential (51 trips)</a> or <a href="/books/pipelined">pipelined (2 trips)</a>. Set <code>BOOKS_REDIS_URL</code> to compare Redis too (50 trips vs 1).</p>
       <footer>
-        <span>AJAX SQL and Redis timings are simulated. <kbd>Alt</kbd> + <kbd>P</kbd> toggles the badge.</span>
+        <span>AJAX SQL, Redis and cache latency is simulated. <kbd>Alt</kbd> + <kbd>P</kbd> toggles the badge.</span>
         <a href="/">Reload Discourse sample</a>
       </footer>
     </main>

@@ -1063,8 +1063,11 @@ $badgeActiveBackground: color-mix(in srgb, #{$badgeAccentColor} 10%, #{$badgeBac
       position: sticky;
       top: 0;
       background: #fff;
-      align-items: center;
       padding-block: 4px 2px;
+      // Match the close button's height, so it can be centered on the row while
+      // the text shares a baseline.
+      .profiler-name { line-height: 26px; }
+      .profiler-close { align-self: center; }
     }
   }
 

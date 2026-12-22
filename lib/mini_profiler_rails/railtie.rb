@@ -2,6 +2,7 @@
 
 require "fileutils"
 require_relative "./railtie_methods"
+require_relative "../mini_profiler/cache_timings"
 
 module Rack::MiniProfilerRails
   extend Rack::MiniProfilerRailsMethods
@@ -127,6 +128,12 @@ module Rack::MiniProfilerRails
             payload[:class_name],
           )
         end
+      end
+    end
+
+    Rack::MiniProfiler::CacheTimings::EVENTS.each do |event|
+      subscribe(event) do |name, start, finish, id, payload|
+        Rack::MiniProfiler::CacheTimings.record((finish - start) * 1000, payload)
       end
     end
     @already_initialized = true

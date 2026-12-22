@@ -57,13 +57,23 @@ function SqlCell({ timing, onShowQueries, flagged }) {
   );
 }
 
+// Cache reads report hits and misses; other calls have neither.
+function hitCounts(timing, name) {
+  const reads = (timing.members ?? [timing])
+    .flatMap(step => step.custom_timings?.[name] ?? []).filter(call => call.hits != null);
+  if (!reads.length) return '';
+  const sum = field => reads.reduce((total, call) => total + call[field], 0);
+  const hits = sum('hits'), misses = sum('misses');
+  return ` (${hits} hit${hits === 1 ? '' : 's'}, ${misses} miss${misses === 1 ? '' : 'es'})`;
+}
+
 function CustomTimingCell({ timing, name }) {
   const stats = timing.custom_timing_stats?.[name];
   if (!stats) return <td />;
   const count = stats.count ?? timing.custom_timings[name].length;
   return (
     <td class="profiler-duration"
-      title={`${count} ${timingLabel(name)} in ${formatDuration(stats.duration)} ms, excluding children`}>
+      title={`${count} ${timingLabel(name)}${hitCounts(timing, name)} in ${formatDuration(stats.duration)} ms, excluding children`}>
       <span class="profiler-count">{count}</span>{' '}{formatDuration(stats.duration)}
     </td>
   );
@@ -132,7 +142,15 @@ function TimingSummary({ page, timings, onShowQueries, hiddenSql, reveal }) {
         </span>
       )}
       {timings.map(name => {
-        const { count, duration, round_trips: trips } = page.custom_timing_stats[name];
+        const stats = page.custom_timing_stats[name];
+        const { count, duration, hits, misses, round_trips: trips } = stats;
+        // The column already has the calls and their time. Only add the hit rate.
+        if (hits != null) return (
+          <span key={name}
+            title={`${count} calls · ${formatDuration(duration)} ms · ${formatPercentage(duration, total)}%`}>
+            <strong>{hits}/{hits + misses}</strong> {timingLabel(name)} hits
+          </span>
+        );
         return (
           <span key={name}>
             <strong>{count}</strong> {timingLabel(name)}

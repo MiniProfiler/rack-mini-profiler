@@ -129,6 +129,30 @@ test('round trips appear only when they differ from query and Redis command tota
   assert.doesNotMatch(other.querySelector('.profiler-timings-summary').textContent, /round trip/);
 });
 
+test('shows the cache hit rate in the summary and hits and misses for each step', async t => {
+  const name = 'Rails cache';
+  const step = (id, calls) => ({
+    id, name: 'topics/_card', depth: 1, duration_milliseconds: 5, duration_without_children_milliseconds: 5,
+    custom_timings: { [name]: calls }, custom_timing_stats: { [name]: { count: calls.length, duration: 1 } },
+  });
+  const page = makePage({
+    custom_timing_names: [name], custom_timing_stats: { [name]: { count: 5, duration: 4, hits: 2, misses: 1 } },
+    root: { children: [
+      step('a', [{ hits: 0, misses: 1 }, {}]), step('b', [{ hits: 1, misses: 0 }]), step('c', [{ hits: 1, misses: 0 }]),
+      { ...step('d', [{}]), name: 'write only' },
+    ] },
+  });
+  const { document } = await loadProfiler(t, { page });
+  const summary = document.querySelector('.profiler-timings-summary > span');
+  assert.equal(summary.textContent, '2/3 Rails cache hits');
+  assert.match(summary.title, /^5 calls · 4\.0 ms · /);
+  const titles = [...document.querySelectorAll('.profiler-timings td[title*="Rails cache"]')].map(cell => cell.title);
+  assert.deepEqual(titles, [
+    '4 Rails cache (2 hits, 1 miss) in 3.0 ms, excluding children',
+    '1 Rails cache in 1.0 ms, excluding children',
+  ]);
+});
+
 test('omits zero and unknown round trips without hiding SQL or Redis totals', async t => {
   for (const trips of [0, undefined]) {
     const page = makePage({

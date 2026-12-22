@@ -22,7 +22,7 @@ To test the unreleased version in your app, use `gem 'rack-mini-profiler', githu
 
 ### Rails
 
-Restart your development server and open an HTML page. Look for the badge in the top-left corner. Rails reports controller, view and Active Record timings automatically. You don't need Node.js or a separate profiling service.
+Restart your development server and open an HTML page. Look for the badge in the top-left corner. Rails reports controller, view, Active Record and cache timings automatically. You don't need Node.js or a separate profiling service.
 
 [No badge?](docs/troubleshooting.md) · [Manual initialization](docs/integrations.md#rails-and-manual-initialization) · [Production setup](docs/production.md)
 

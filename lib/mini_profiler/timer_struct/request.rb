@@ -146,7 +146,7 @@ module Rack
           last_time&.report_reader_duration(elapsed_ms, row_count, class_name)
         end
 
-        def add_custom(type, elapsed_ms, page, commands: 1)
+        def add_custom(type, elapsed_ms, page, commands: 1, hits: nil, misses: nil)
           TimerStruct::Custom
             .new(type, elapsed_ms, page, self)
             .tap do |timer|
@@ -154,6 +154,10 @@ module Rack
 
               redis = type.to_s.casecmp?("redis")
               timer[:commands] = commands if redis && commands != 1
+              if hits
+                timer[:hits] = hits
+                timer[:misses] = misses
+              end
               count = timer[:commands] || 1
               self[:custom_timings][type] ||= []
               self[:custom_timings][type].push(timer)
@@ -167,6 +171,10 @@ module Rack
               stats[:count] += count
               stats[:duration] += elapsed_ms
               stats[:round_trips] = stats[:round_trips].to_i + 1 if redis
+              if hits
+                stats[:hits] = stats[:hits].to_i + hits
+                stats[:misses] = stats[:misses].to_i + misses
+              end
             end
         end
 

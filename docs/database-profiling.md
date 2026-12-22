@@ -65,6 +65,16 @@ redis = RedisClient.config(middlewares: [Rack::MiniProfiler::RedisMiddleware]).n
 
 Each successful call or nonempty pipeline counts as one exchange, including setup commands visible to the middleware. The middleware records counts and duration without storing arguments. If you already use `Rack::MiniProfiler.counter('redis')`, use one counter per exchange and pass `commands: n` for pipelines instead of enabling both.
 
+## Rails cache
+
+Rails apps get a **Rails cache** column with the number of cache calls and their duration. The summary shows how many keys were found, such as **8/10 Rails cache hits**. Hover over it for the total time, or over a row's count for that step's hits and misses. [Agent reports](agent-reports.md) include the same totals. This covers every `ActiveSupport::Cache` store, including fragment caching. There is nothing to configure.
+
+- A `fetch` that misses counts as a read and a write. Time spent in its block belongs to the step, not the cache.
+- `read_multi` and `write_multi` count as one call each, with a hit or miss for every key read.
+- Rails times `fetch_multi` together with its block, so when keys are missing the read is counted without a duration.
+- Cache time overlaps the SQL or Redis time of stores that use them. Don't add them together.
+- Cache keys aren't recorded.
+
 ## Net::HTTP
 
 MiniProfiler times outgoing `Net::HTTP` requests if the library is loaded before the profiler. Set `RACK_MINI_PROFILER_PATCH_NET_HTTP='false'` before boot to disable this patch.

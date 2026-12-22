@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- [FEATURE] Rails apps show `Rails.cache` calls, their duration, and hits and misses in the popup and agent reports. No setup is needed and cache keys aren't recorded. If you already count cache calls with `counter_method`, you can remove that. See [Rails cache](docs/database-profiling.md#rails-cache).
 - [CHANGED] The SQL queries view is titled **SQL** instead of **SQL & backtrace** when a profile has no backtraces. If they are turned off for the session, the header says so and can turn them on for new requests.
 - [FIX] Record start times with sub-millisecond precision. Fast queries could be listed out of order or show a negative start such as `T+-0.0 ms`.
 
