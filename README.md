@@ -8,7 +8,7 @@ This page lists 50 books. It runs one query for the books, then looks up the aut
 
 ## Installation
 
-> This README covers 6.0, currently in prerelease as `6.0.0.pre6`. For the latest stable gem, see the [5.0.2 README](https://github.com/MiniProfiler/rack-mini-profiler/blob/v5.0.2/README.md). You can [try the new features locally](#try-it-locally) or [check what changes when upgrading](docs/upgrading.md).
+> This README covers 6.0, currently in prerelease as `6.0.0.pre7`. For the latest stable gem, see the [5.0.2 README](https://github.com/MiniProfiler/rack-mini-profiler/blob/v5.0.2/README.md). You can [try the new features locally](#try-it-locally) or [check what changes when upgrading](docs/upgrading.md).
 
 You'll need Ruby 3.3+ and Rack 2.2+. Each release supports only [maintained Ruby versions](https://www.ruby-lang.org/en/downloads/branches/).
 
@@ -79,7 +79,7 @@ The badge shows server time in milliseconds. If the page makes Fetch or XHR requ
 | See all queries or just those for a step | Click the SQL count in the summary or on a row. |
 | Open a saved API profile | Follow `X-MiniProfiler-Results-Path` from the response. |
 | Return an HTML profile instead of the app response | `?pp=results` |
-| Get a Markdown report | **more → Agent report** or `?pp=agent` |
+| Get a Markdown report | **Copy agent report** above the SQL queries, **more → Agent report** or `?pp=agent` |
 | Sample the call stack | `?pp=flamegraph` with `stackprof` |
 | Inspect allocations | `?pp=profile-memory` with `memory_profiler` and [advanced tools](docs/memory-profiling.md) |
 | Toggle the badge | Alt+P (Option+P on macOS) |
@@ -91,7 +91,7 @@ For a POST or redirect, open the saved profile from the original response in the
 
 ## Agent reports
 
-To share a profile in an issue or with a coding agent, choose **more → Agent report → Default**, show the report and click **Copy Markdown**. Here's part of the report from the screenshot above:
+To share a profile in an issue or with a coding agent, open its SQL queries and click **Copy agent report**. The arrow next to the button offers Summary, Default and Full SQL. To read a report before copying it, choose **more → Agent report**. Here's part of the Default report from the screenshot above:
 
 ```text
 GET /books 200 7.6ms | SQL 51x 0.3ms (0 round trips)

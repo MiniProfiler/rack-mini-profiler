@@ -426,6 +426,154 @@ test('full SQL downloads only a verified Markdown response, preserving the snaps
   assert.equal(urls[2], 'https://example.test/mini-profiler-resources/results?id=a&format=md&detail=high&group=GET+%2Fbooks%26x');
 });
 
+const reportHeaders = { 'X-MiniProfiler-Report': '1', 'Content-Type': 'text/markdown; charset=utf-8' };
+
+// Opens the SQL list, whose header can hand over an agent report. `respond`
+// answers report requests; the header may also read the session settings.
+async function sqlList(t, respond, setup) {
+  const urls = [];
+  const list = await popup(t, { ids: 'a', path: '/app/profiles/' }, w => {
+    w.fetch = async url => {
+      if (url.endsWith('settings')) return Response.json(settings);
+      urls.push(url);
+      return respond(new URL(url).searchParams.get('detail'));
+    };
+    setup?.(w);
+  });
+  list.posts[0].finish();
+  await tick();
+  await list.click('.profiler-request');
+  await list.click('.profiler-queries-show');
+  return { ...list, urls };
+}
+
+test('the SQL list copies the default report in one click and offers every size without closing', async t => {
+  const copied = [], files = [];
+  let blob;
+  const { window: { document }, find, click, urls } = await sqlList(t,
+    detail => new Response(detail, { headers: reportHeaders }), w => {
+      w.navigator.clipboard = { writeText: async text => copied.push(text) };
+      w.URL.createObjectURL = data => { blob = data; return 'blob:profile'; };
+      w.HTMLAnchorElement.prototype.click = function () { files.push(this.download); };
+    });
+  const main = await click('.profiler-copy-report');
+  assert.deepEqual(copied, ['default']);
+  assert.equal(main.dataset.status, 'Copied');
+  await click('.profiler-report-sizes');
+  await click('.profiler-copy-report');
+  assert.equal(find('.profiler-report-menu'), null);
+
+  const labels = ['Copy summary', 'Copy default', 'Download full SQL'];
+  for (const [index, label] of labels.entries()) {
+    const toggle = await click('.profiler-report-sizes');
+    assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+    assert.deepEqual([...document.querySelectorAll('.profiler-report-menu span:first-child')].map(el => el.textContent), labels);
+    await click(`.profiler-report-menu button:nth-child(${index + 1})`);
+    assert.equal(find('.profiler-report-menu'), null, label);
+    assert.equal(document.activeElement, main, label);
+  }
+  assert.deepEqual(copied, ['default', 'default', 'summary', 'default']);
+  assert.deepEqual(files, ['profile-a.md']);
+  assert.equal(await blob.text(), 'high');
+  assert.equal(main.dataset.status, 'Downloaded');
+  assert.deepEqual(urls, ['default', 'default', 'summary', 'default', 'high'].map(detail =>
+    `https://example.test/app/profiles/results?id=a&format=md&detail=${detail}`));
+  assert.ok(find('.profiler-queries'));
+});
+
+test('the report menu closes on Escape, a click elsewhere or tabbing away, leaving the SQL list open', async t => {
+  const { window: { document }, find, key, click } = await sqlList(t);
+  const close = '.profiler-close[aria-label="Close SQL queries"]';
+  for (const dismiss of [
+    () => key('Escape'),
+    () => find('.profiler-queries code').click(),
+    () => find('.profiler-report-sizes').click(),
+    () => { find('.profiler-report-menu button:last-child').focus(); find(close).focus(); },
+  ]) {
+    await click('.profiler-report-sizes');
+    assert.ok(find('.profiler-report-menu'));
+    dismiss();
+    await tick();
+    assert.equal(find('.profiler-report-menu'), null, String(dismiss));
+    assert.ok(find('.profiler-queries'));
+  }
+  await click('.profiler-report-sizes');
+  key('Escape');
+  assert.equal(document.activeElement, find('.profiler-report-sizes'));
+  await tick();
+  key('Escape');
+  await tick();
+  assert.equal(find('.profiler-queries'), null);
+  assert.ok(find('.profiler-popup'));
+});
+
+test('the SQL list explains a missing or oversized report, then recovers, keeping the snapshot group', async t => {
+  const responses = [
+    new Response('Not a report', { headers: { 'Content-Type': 'text/markdown' } }),
+    new Response('Overflow', { status: 422, headers: { 'X-MiniProfiler-Report': 'error' } }),
+    new Response('report', { headers: reportHeaders }),
+  ];
+  const urls = [], copied = [];
+  const { document } = await loadProfiler(t, {
+    page: page('a'), url: 'https://example.test/profiles/results?id=a&group=GET+%2Fbooks',
+    setup(w) {
+      w.navigator.clipboard = { writeText: async text => copied.push(text) };
+      w.fetch = async url => { urls.push(url); return responses.shift(); };
+    },
+  });
+  const click = async selector => { document.querySelector(selector).click(); await tick(); };
+  const alert = () => document.querySelector('.profiler-agent-report [role=alert]')?.textContent;
+  await click('.profiler-copy-report');
+  assert.match(alert(), /expired/);
+  assert.equal(document.querySelector('.profiler-copy-report').dataset.status, undefined);
+  await click('.profiler-report-sizes');
+  await click('.profiler-report-menu button:last-child');
+  assert.match(alert(), /limit/);
+  assert.deepEqual(copied, []);
+  await click('.profiler-copy-report');
+  assert.equal(alert(), undefined);
+  assert.deepEqual(copied, ['report']);
+  assert.equal(urls[2], 'https://example.test/mini-profiler-resources/results?id=a&format=md&detail=default&group=GET+%2Fbooks');
+});
+
+test('a report copy starts during the click, and falls back to the copy command without the clipboard API', async t => {
+  let respond, pending, copied;
+  const { window, find, click } = await sqlList(t, () => new Promise(resolve => { respond = resolve; }), w => {
+    w.ClipboardItem = class { constructor(data) { this.data = data; } };
+    w.navigator.clipboard = { write: async ([item]) => { pending = item.data['text/plain']; await pending; } };
+  });
+  const main = find('.profiler-copy-report');
+  const finish = async text => { respond(new Response(text, { headers: reportHeaders })); await tick(); };
+  // Safari refuses a write that only starts once the response arrives.
+  main.click();
+  assert.ok(pending);
+  await tick();
+  assert.equal(main.dataset.status, 'Copying…');
+  await finish('pending');
+  assert.equal(await (await pending).text(), 'pending');
+  assert.equal(main.dataset.status, 'Copied');
+
+  // Plain HTTP pages have neither of these.
+  delete window.ClipboardItem;
+  delete window.navigator.clipboard;
+  window.document.execCommand = name => {
+    const event = new window.Event(name, { bubbles: true, cancelable: true });
+    event.clipboardData = { setData: (type, text) => { copied = [type, text]; } };
+    window.document.dispatchEvent(event);
+    return false; // WebKit does this even after a successful copy.
+  };
+  await click('.profiler-copy-report');
+  await finish('command');
+  assert.deepEqual(copied, ['text/plain', 'command']);
+  assert.equal(main.dataset.status, 'Copied');
+
+  window.document.execCommand = () => false;
+  await click('.profiler-copy-report');
+  await finish('blocked');
+  assert.match(find('.profiler-agent-report [role=alert]').textContent, /blocked the clipboard/);
+  assert.equal(main.dataset.status, undefined);
+});
+
 test('more rejects ordinary text responses instead of showing them as reports', async t => {
   const { posts, find, click } = await popup(t, { ids: 'a' }, w => {
     dialogSupport(w);

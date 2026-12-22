@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { fetchReport, saveReport } from './agent-report.jsx';
 import { safePath } from './options.js';
 import { CopyButton } from './queries.jsx';
 import { fetchSettings, request } from './settings.js';
@@ -93,7 +94,7 @@ function Backtraces({ level, busy, onChange }) {
 }
 
 function MoreDialog({ page, options, onClose }) {
-  const { path, snapshotGroup: group, snapshotsSupported, flamegraphsSupported } = options;
+  const { path, snapshotsSupported, flamegraphsSupported } = options;
   const [detail, setDetail] = useState('default');
   const preview = useRef(null);
   const dialog = useRef(null);
@@ -116,8 +117,8 @@ function MoreDialog({ page, options, onClose }) {
     setError('');
     try {
       await task(controller.signal);
-    } catch {
-      if (!controller.signal.aborted) setError(message);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(message || failure.message);
     } finally {
       setBusy(false);
     }
@@ -131,31 +132,12 @@ function MoreDialog({ page, options, onClose }) {
   }
 
   function agentReport() {
-    const params = new URLSearchParams({ id: page.id, format: 'md', detail });
-    if (group) params.set('group', group);
     run(async signal => {
-      const response = await request(`${path}results?${params}`, signal);
-      const marker = response.headers.get('X-MiniProfiler-Report');
-      if (marker === 'error' && response.status === 422) {
-        setError('Full SQL exceeds the download limit. Try Default or Summary.');
-        return;
-      }
-      if (!response.ok || marker !== '1' || !/^text\/markdown(?:;|$)/i.test(response.headers.get('Content-Type'))) {
-        throw new Error();
-      }
-      if (detail === 'high') {
-        // Don't put a potentially multi-megabyte SQL capture in the DOM.
-        const blob = await response.blob();
-        if (signal.aborted) return;
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = `profile-${page.id}.md`;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-      } else {
-        setReport({ title: detail === 'summary' ? 'Agent summary' : 'Agent report', markdown: true, text: await response.text() });
-      }
-    }, 'Could not load the saved profile. It may have expired or access may have changed.');
+      const report = await fetchReport(options, page.id, detail, signal);
+      if (signal.aborted) return;
+      if (detail === 'high') saveReport(page.id, report);
+      else setReport({ title: detail === 'summary' ? 'Agent summary' : 'Agent report', markdown: true, text: report });
+    });
   }
 
   function runReport() {

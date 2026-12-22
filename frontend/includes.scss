@@ -538,7 +538,108 @@ $badgeActiveBackground: color-mix(in srgb, #{$badgeAccentColor} 10%, #{$badgeBac
     overflow-wrap: anywhere;
     line-height: 1.45;
 
-    .profiler-close { float: right; }
+    svg {
+      width: 12px;
+      height: 12px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.5;
+    }
+
+    // The title and report button wrap in a narrow header; the close button
+    // stays in the corner.
+    .profiler-queries-header {
+      display: flex;
+      gap: 8px;
+      > div:first-child { flex: 1; }
+      .profiler-close { align-self: flex-start; }
+    }
+    .profiler-queries-header > div:first-child, .profiler-agent-report {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px 8px;
+    }
+
+    // Matches the copy toolbar on each query below.
+    .profiler-agent-report {
+      justify-content: flex-end;
+      margin-left: auto;
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 18px;
+      [role="alert"] { white-space: normal; color: #a12626; }
+      .profiler-action {
+        text-decoration: none;
+        &:hover { color: $numberColor; background: $selectedColor; }
+        &:focus-visible { outline-offset: -2px; }
+      }
+      .profiler-chevron {
+        width: 5px;
+        height: 5px;
+        border-right: 1.5px solid currentColor;
+        border-bottom: 1.5px solid currentColor;
+        transform: translateY(-1px) rotate(45deg);
+      }
+    }
+    .profiler-split {
+      position: relative;
+      display: flex;
+      background: #fff;
+      border: 1px solid $buttonBorderColor;
+      border-radius: 6px;
+      box-shadow: 0 1px 4px #1a22301a;
+    }
+    .profiler-copy-report {
+      display: grid;
+      padding: 3px 10px;
+      border-radius: 5px 0 0 5px;
+      // Both labels share a cell, so the header doesn't move when one replaces the other.
+      > span {
+        grid-area: 1 / 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+      }
+      &[data-status] > :first-child { visibility: hidden; }
+      &[data-status="Copied"], &[data-status="Downloaded"] { &, &:hover { color: #1d6b37; } }
+      &[aria-disabled="true"] { cursor: wait; }
+    }
+    .profiler-report-sizes {
+      display: flex;
+      align-items: center;
+      padding: 0 9px;
+      border-left: 1px solid $buttonBorderColor;
+      border-radius: 0 5px 5px 0;
+      &[aria-expanded="true"] { background: $selectedColor; }
+    }
+    .profiler-report-menu {
+      position: absolute;
+      top: calc(100% + 5px);
+      right: 0;
+      // Above the queries on the full page, where the header isn't stacked.
+      z-index: 2;
+      box-sizing: border-box;
+      width: min(300px, 70vw);
+      padding: 4px;
+      background: #fff;
+      border: 1px solid $buttonBorderColor;
+      border-radius: 8px;
+      box-shadow: 0 6px 24px #1a223029, 0 1px 3px #1a22301f;
+      .profiler-action {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        box-sizing: border-box;
+        width: 100%;
+        padding: 6px 9px;
+        border-radius: 5px;
+        white-space: normal;
+        color: $numberColor;
+        .profiler-unit { font-size: 11px; }
+        :last-child { grid-column: 1 / -1; }
+      }
+    }
 
     .profiler-backtrace-setting {
       margin-left: 8px;
@@ -591,13 +692,6 @@ $badgeActiveBackground: color-mix(in srgb, #{$badgeAccentColor} 10%, #{$badgeBac
         &:hover { color: $numberColor; background: $subtle; }
         &[data-status="Copied"] { color: #1d6b37; }
         &:focus-visible { outline-offset: -2px; }
-      }
-      svg {
-        width: 12px;
-        height: 12px;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.5;
       }
     }
     // The delay keeps rows that merely pass under the pointer while
@@ -1097,6 +1191,7 @@ $badgeActiveBackground: color-mix(in srgb, #{$badgeAccentColor} 10%, #{$badgeBac
     .profiler-popup .profiler-server-time { max-width: 35%; }
     .profiler-queries {
       th, td { padding: 7px; }
+      .profiler-wide { display: none; }
     }
   }
 

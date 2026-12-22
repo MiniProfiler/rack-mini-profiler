@@ -1,6 +1,8 @@
 import { Fragment, options } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { AgentReport } from './agent-report.jsx';
 import { formatDuration } from './format.js';
+import { copyIcon, doneIcon } from './icons.jsx';
 import { fetchSettings } from './settings.js';
 import { decodeCommand, formatParameters, getSqlTimings, renderExecuteType } from './sql.js';
 
@@ -12,14 +14,6 @@ const keywords = new Set(`
 
 // Match comments and quoted text before looking for numbers and keywords.
 const tokens = /--[^\r\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:''|[^'])*'|"(?:""|[^"])*"|`[^`]*`|\b\d+(?:\.\d+)?\b|\b\w+\b/g;
-
-const copyIcon = (
-  <svg viewBox="0 0 16 16" aria-hidden="true">
-    <rect x="5" y="5" width="9" height="9" rx="1.5" />
-    <path d="M11 5V3.5A1.5 1.5 0 0 0 9.5 2h-6A1.5 1.5 0 0 0 2 3.5v6A1.5 1.5 0 0 0 3.5 11H5" />
-  </svg>
-);
-const doneIcon = <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7" /></svg>;
 
 // `compact` renders an icon and a bare label for the per-query hover toolbar.
 export function CopyButton({ label, target, text, reveal, compact = false }) {
@@ -359,8 +353,9 @@ function BacktraceSetting({ path }) {
   );
 }
 
-// `settingsPath` is omitted when session settings don't affect the recording.
-export function Queries({ page, full, selection, settingsPath, onClose }) {
+export function Queries({ page, options, full, selection, onClose }) {
+  // Session settings don't affect how snapshots are recorded.
+  const settingsPath = options.snapshotGroup ? null : options.path;
   const container = useRef(null);
   const tbody = useRef(null);
   const highlightState = useRef({ selection: null, queries: null, scrolled: false, scannedRows: 0, highlighted: [] });
@@ -489,12 +484,19 @@ export function Queries({ page, full, selection, settingsPath, onClose }) {
             <tr>
               <th class="ta-right" title="Step, start time, query type, duration and records">Step &amp; timing</th>
               <th class="ta-left">
-                {hasBacktraces ? 'SQL & backtrace' : 'SQL'}
-                {!hasBacktraces && queries.length > 0 && settingsPath && <BacktraceSetting path={settingsPath} />}
-                {!full && (
-                  <button type="button" class="profiler-action profiler-close" aria-label="Close SQL queries"
-                    title="Close" onClick={onClose}>×</button>
-                )}
+                <div class="profiler-queries-header">
+                  <div>
+                    <span>
+                      {hasBacktraces ? 'SQL & backtrace' : 'SQL'}
+                      {!hasBacktraces && queries.length > 0 && settingsPath && <BacktraceSetting path={settingsPath} />}
+                    </span>
+                    {page.id && <AgentReport id={page.id} options={options} />}
+                  </div>
+                  {!full && (
+                    <button type="button" class="profiler-action profiler-close" aria-label="Close SQL queries"
+                      title="Close" onClick={onClose}>×</button>
+                  )}
+                </div>
               </th>
             </tr>
           </thead>

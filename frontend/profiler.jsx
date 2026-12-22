@@ -115,7 +115,7 @@ function Popup({ page, options, selection, onShowQueries, onCloseQueries, onClos
       </div>
       <span class="profiler-popup-arrow" ref={arrow} aria-hidden="true" />
       {page.has_sql_timings && selection && (
-        <Queries page={page} selection={selection} settingsPath={options.path} onClose={onCloseQueries} />
+        <Queries page={page} options={options} selection={selection} onClose={onCloseQueries} />
       )}
     </>
   );
@@ -128,9 +128,7 @@ export function FullResult({ page, options }) {
       <div class="profiler-popup">
         <TimingDetails page={page} options={options} onShowQueries={target => setSelection(target)} />
       </div>
-      {page.has_sql_timings && (
-        <Queries page={page} full selection={selection} settingsPath={options.snapshotGroup ? null : options.path} />
-      )}
+      {page.has_sql_timings && <Queries page={page} options={options} full selection={selection} />}
     </div>
   );
 }

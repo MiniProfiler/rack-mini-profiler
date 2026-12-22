@@ -4,7 +4,9 @@ An agent report is a Markdown view of one profiled request. Use it to compare ti
 
 ## Read a saved profile
 
-Open the timing panel and choose **more → Agent report**. Select Summary or Default, then show and copy the report, or choose Full SQL and click Download. These actions read the saved profile without running the app again. This is the safest way to investigate a POST.
+In the SQL queries view, click **Copy agent report** to copy the Default report. The arrow next to the button also lets you copy Summary or download Full SQL. To read a report before copying it, open the timing panel and choose **more → Agent report**.
+
+These actions read the saved profile without running the app again. This is the safest way to investigate a POST.
 
 For an API request, read `X-MiniProfiler-Results-Path` from the response and GET that path on the same origin. Append `&format=md` for Markdown or `&format=json` for the original profile JSON. The first ID in `X-MiniProfiler-Ids` identifies the current request.
 

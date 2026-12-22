@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 6.0.0.pre7 - 2026-12-22
+
+- [FEATURE] The SQL queries view has a **Copy agent report** button, so you can hand a profile to a coding agent without closing the list. One click copies the Default report. The menu next to it copies Summary or Default, or downloads Full SQL. See [Agent reports](docs/agent-reports.md#read-a-saved-profile).
+
 ## 6.0.0.pre6 - 2026-12-22
 
 - [FEATURE] Rails apps show `Rails.cache` calls and their duration for each step, with the overall hit rate, in the popup and agent reports. No setup is needed and cache keys aren't recorded. If you already count cache calls with `counter_method`, remove it to avoid seeing them twice. See [Rails cache](docs/database-profiling.md#rails-cache).

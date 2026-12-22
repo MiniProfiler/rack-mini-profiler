@@ -363,7 +363,7 @@ async function sqlHeader(t, { page = sqlPage(), url, ...initial } = {}) {
   const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
   // Without animation frames, Preact falls back to a timer to run effects.
   await new Promise(resolve => setTimeout(resolve, 150));
-  const header = document.querySelector('.profiler-queries th.ta-left');
+  const header = document.querySelector('.profiler-queries-header span');
   const click = async () => {
     header.querySelector('button').click();
     await settle();
