@@ -8,7 +8,7 @@ We support only the latest major version.
 
 | Version | Supported |
 | :------ | :-------: |
-| Latest release in 5.x | ✅ |
+| Latest release in 6.x | ✅ |
 | All other releases | ❌ |
 
 ## Threat Model

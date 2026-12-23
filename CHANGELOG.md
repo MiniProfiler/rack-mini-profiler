@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 6.0.0 - 2026-12-23
+
+The first stable 6.0 release includes all changes listed below for `6.0.0.pre1` through `6.0.0.pre7`. The new profiler UI highlights possible N+1 queries, shows Rails cache timings and lets you copy Markdown reports for coding agents.
+
+If you're upgrading from 5.x, see the [upgrade checklist](docs/upgrading.md). You'll need Ruby 3.3+ and Rack 2.2+. Stored profiles, snapshots and authorization tokens are not migrated.
+
 ## 6.0.0.pre7 - 2026-12-22
 
 - [FEATURE] The SQL queries view has a **Copy agent report** button, so you can hand a profile to a coding agent without closing the list. One click copies the Default report. The menu next to it copies Summary or Default, or downloads Full SQL. See [Agent reports](docs/agent-reports.md#read-a-saved-profile).

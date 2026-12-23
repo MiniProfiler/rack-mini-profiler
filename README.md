@@ -8,7 +8,7 @@ This page lists 50 books. It runs one query for the books, then looks up the aut
 
 ## Installation
 
-> This README covers 6.0, currently in prerelease as `6.0.0.pre7`. For the latest stable gem, see the [5.0.2 README](https://github.com/MiniProfiler/rack-mini-profiler/blob/v5.0.2/README.md). You can [try the new features locally](#try-it-locally) or [check what changes when upgrading](docs/upgrading.md).
+Upgrading from 5.x? See the [6.0 upgrade checklist](docs/upgrading.md).
 
 You'll need Ruby 3.3+ and Rack 2.2+. Each release supports only [maintained Ruby versions](https://www.ruby-lang.org/en/downloads/branches/).
 
@@ -18,7 +18,7 @@ Add the gem to your `Gemfile` and run `bundle install`:
 gem 'rack-mini-profiler'
 ```
 
-To test the unreleased version in your app, use `gem 'rack-mini-profiler', github: 'MiniProfiler/rack-mini-profiler', branch: 'master'` instead.
+To test changes on `master` before the next release, use `gem 'rack-mini-profiler', github: 'MiniProfiler/rack-mini-profiler', branch: 'master'` instead.
 
 ### Rails
 
